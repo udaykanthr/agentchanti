@@ -27,7 +27,40 @@ def test_measured_and_sibling_servers_are_refused(cmd):
     "npx vite build",
     "npm test",
     "npm start",                      # a CLI's start script exits
-    "node -e \"console.log('npm run dev is refused')\"".replace("npm run dev", "dev"),
+    "node -e \"console.log('npm run dev is refused')\"",
 ])
 def test_commands_that_exit_are_left_alone(cmd):
     assert dev_server_reason(cmd) is None
+
+
+# Measured 2026-11-20, verbatim from the run's log: a gate asserting the
+# README documents `npm run dev` was refused 8 times and the run failed.
+README_GATE = (
+    "node -e \"const a=require('node:assert/strict'),s=require('node:fs')"
+    ".readFileSync('README.md','utf8'); for(const value of ['npm install',"
+    "'npm run dev','npm run build','npm test','demo@example.com',"
+    "'demo-password','sessionStorage']) a.ok(s.includes(value),value)\"")
+
+
+@pytest.mark.parametrize("cmd", [
+    README_GATE,
+    "node --input-type=module -e \"import fs from 'node:fs'; "
+    "if (!fs.readFileSync('README.md','utf8').includes('npx vite')) "
+    "process.exit(1)\"",
+    "python -c \"assert 'uvicorn app:app' in open('README.md').read()\"",
+    "node -e \"console.log(\\\"npm run dev\\\")\"",       # cmd.exe \" escapes
+    "npm run build && node -e \"require('fs').readFileSync('README.md')"
+    ".includes('npm run preview')\"",
+])
+def test_a_server_named_inside_a_script_is_not_a_server(cmd):
+    assert dev_server_reason(cmd) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    'cmd /c "npm run dev"',                    # a shell payload IS a command
+    'bash -c "cd my-app && npm run dev"',
+    "node -e \"console.log(1)\" && npm run dev",  # outside the payload
+    "npm run dev && node -e \"fetch('http://localhost:5173')\"",
+])
+def test_a_server_outside_the_script_is_still_refused(cmd):
+    assert dev_server_reason(cmd) is not None

@@ -31,7 +31,7 @@ class LMStudioClient(LLMClient):
                 {"role": "system", "content": "You are a helpful coding assistant."},
                 {"role": "user", "content": prompt},
             ],
-            "temperature": 0.7,
+            "temperature": 0.2,
             "stream": False,
             "max_tokens": self.max_output_tokens,
         }
@@ -72,7 +72,7 @@ class LMStudioClient(LLMClient):
                 {"role": "system", "content": "You are a helpful coding assistant."},
                 {"role": "user", "content": prompt},
             ],
-            "temperature": 0.7,
+            "temperature": 0.2,
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self.max_output_tokens,

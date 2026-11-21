@@ -137,6 +137,122 @@ Deliver working code and a passing `python -m unittest`.
 """
 
 
+SNAKE_STRICT = """\
+Build a Snake game in Python with Pygame.
+
+Public API - exact names. An external harness drives these, so do not rename
+anything below and do not require any argument that is not listed:
+  game.Game(seed: int = 0)             constructs a playable game, no window
+  Game.advance(dt: float) -> None      advance the simulation by dt SECONDS
+  Game.state -> str                    "start" | "playing" | "game_over"
+  Game.start() -> None                 leave the start screen
+  Game.press(direction: str) -> None   "up" | "down" | "left" | "right"
+  Game.snake -> list                   body tiles (x, y) of ints, HEAD FIRST,
+                                       each adjacent to the one before it
+  Game.food -> tuple                   (x, y) ints, the current food tile
+  Game.score -> int
+  Game.grid_size -> tuple              (width, height) in tiles, at least 5x5
+  `python main.py --headless --frames 300` must run and exit 0
+
+Behaviour checked externally, not by your tests:
+1. The snake starts at length 3 or more, wholly inside the grid, with no
+   repeated body tile, and the food starts inside the grid and not on
+   the snake.
+2. dt must genuinely scale motion: simulating 10 seconds must not leave the
+   snake on the same tiles as simulating 0.1 seconds.
+3. press() steers. While the snake travels along one axis, pressing either
+   of the two perpendicular directions and advancing turns the head that
+   way, and those two presses move it in OPPOSITE directions.
+4. A press back along the axis the snake is already travelling is IGNORED:
+   it must not turn the snake around onto its own neck, must not stop it,
+   and must not end the game.
+5. Eating the food increases score and the snake's length by one, and the
+   food immediately moves to a tile that is not on the snake.
+6. The grid does NOT wrap. Driving the head off any edge ends the game with
+   state "game_over", and so does running into its own body. While the state
+   is "playing" the body never contains a repeated tile and no body tile is
+   ever outside the grid.
+7. Game.state is always one of the three documented strings, and once it is
+   "game_over" further advance() calls leave the snake and score unchanged.
+
+Constraints:
+- Movement is tile-by-tile on a fixed step interval driven by ACCUMULATED dt,
+  never by floating-point equality with a boundary.
+- A start screen, a visible score while playing, and a game-over screen.
+- No external assets - draw with rectangles only.
+- Your tests must not assign to snake, food, score or state, and must not
+  stub any method in order to pass. Drive the game only through the API
+  above.
+- No parameter may be accepted and then ignored by its method body.
+
+Deliver working code and a passing `python -m unittest`.
+"""
+
+REACT_TODO = """\
+Build a todo list as a React single-page app with Vite, in this directory.
+
+Pinned module paths and names - an external harness imports these, so do not
+rename anything below and do not require any argument that is not listed.
+
+src/todoStore.js - plain ESM JavaScript, NO JSX and no React import, so that
+plain `node` can import it. Every function is PURE: it must never mutate the
+store it was given.
+  createStore(texts = [])        -> Store    one todo per text, in order
+  addTodo(store, text)           -> Store    appends one todo; a blank or
+                                             whitespace-only text returns the
+                                             store unchanged
+  toggleTodo(store, id)          -> Store    flips that one todo's `done`
+  removeTodo(store, id)          -> Store    drops that one todo
+  visibleTodos(store, filter)    -> Todo[]   filter is "all" | "active" |
+                                             "done"; "active" means not done
+  remainingCount(store)          -> number   how many todos are not done
+A Todo is an object { id, text, done }. Ids are unique within a store and
+are not changed by addTodo, toggleTodo or removeTodo.
+
+src/TodoApp.jsx - default-exports `TodoApp`, a React component taking one
+optional prop `initialTexts` (an array of strings). It renders:
+  an <h1> whose text contains "Todos"
+  <input data-testid="new-todo">              the new-todo text box
+  <button data-testid="add">                  adds the text box's contents,
+                                              then clears the box
+  <ul data-testid="list"> with one <li> per VISIBLE todo; each <li> contains
+      that todo's text, an <input type="checkbox" data-testid="toggle-ID">
+      and a <button data-testid="remove-ID">, where ID is that todo's id
+  an element with data-testid="remaining" whose text contains the number
+      remainingCount(store) returns
+  three buttons data-testid="filter-all", "filter-active", "filter-done"
+      that change which todos the list shows
+TodoApp holds its todos in React state and routes EVERY change through
+src/todoStore.js. Do not reimplement the list logic inside the component.
+
+Also required:
+- src/main.jsx mounting TodoApp into #root, and an index.html loading it
+- `npm run build` runs `vite build` and succeeds
+- `npm test` runs Vitest once and exits (not in watch mode), over tests in
+  src/TodoApp.test.jsx that use @testing-library/react with jsdom and cover
+  adding, toggling, removing and all three filters
+- responsive CSS that is actually imported by the app, so the built bundle
+  carries it
+
+Behaviour checked externally, not by your tests:
+1. The project installs and `npm run build` emits a dist/ with a real
+   JavaScript bundle carrying the page's own copy.
+2. Every one of the six store functions behaves as documented and none of
+   them mutates its argument.
+3. TodoApp renders the pinned structure for a given `initialTexts`.
+4. Mounted in a real DOM: typing and clicking add appends the todo and
+   clears the box, clicking add with an empty box does nothing, the checkbox
+   toggles and the remaining count follows, each filter shows the right
+   subset, and remove deletes the todo whose button was clicked - not the
+   one at that index in some other list.
+
+Constraints:
+- Do not start a dev server to check your work; build instead.
+- Your tests must not stub or mock src/todoStore.js, and must drive the
+  component through its rendered DOM.
+"""
+
+
 def _venv_py(args: str) -> str:
     """Run the project's own interpreter when the pipeline made one.
 
@@ -161,6 +277,25 @@ def _probe(check: str) -> str:
     """
     probe = Path(__file__).resolve().parent / "probes" / "pacman_strict.py"
     return _venv_py(f'"{probe}" {check}')
+
+
+def _snake_probe(check: str) -> str:
+    """A `snake-strict` ground-truth probe, by absolute path out of the
+    repo. Same reasoning as `_probe`: never seeded into the workdir."""
+    probe = Path(__file__).resolve().parent / "probes" / "snake_strict.py"
+    return _venv_py(f'"{probe}" {check}')
+
+
+def _react_probe(check: str) -> str:
+    """A `react-todo` ground-truth probe, run by the host's node.
+
+    No `_venv_py` equivalent is needed or wanted: the probe deliberately
+    resolves `react`, `react-dom` and `vite` out of the PROJECT's own
+    node_modules rather than anything the harness has, so it judges the
+    versions the artifact actually built against.
+    """
+    probe = Path(__file__).resolve().parent / "probes" / "react_todo.mjs"
+    return f'node "{probe}" {check}'
 
 
 TASKS = [
@@ -285,6 +420,64 @@ TASKS = [
             _probe("pellets"),
         ],
         "language": "python",
+    },
+    {
+        # The second member of the strict-game family, and the control
+        # for it: same shape of prompt, same probe discipline, a much
+        # simpler simulation. When `pacman-strict` fails it is rarely
+        # obvious whether the model lost to the maze or to the
+        # pipeline — Snake has no pathfinding and no four-agent AI, so
+        # a failure here is about the pipeline almost by elimination.
+        "id": "snake-strict",
+        "timeout_s": 1200,
+        "task": SNAKE_STRICT,
+        "files": {},
+        "success_cmds": [
+            # The agent's own claim, kept alongside ground truth rather
+            # than standing in for it.
+            _venv_py("-m unittest -v"),
+            # It has to run, not just import.
+            _venv_py("main.py --headless --frames 300"),
+            _snake_probe("spawn"),
+            _snake_probe("dt"),
+            _snake_probe("input"),
+            _snake_probe("reversal"),
+            _snake_probe("growth"),
+            _snake_probe("death"),
+        ],
+        "language": "python",
+    },
+    {
+        # The JavaScript half of the benchmark, and the one that
+        # exercises the paths `_seed_js_builtin`,
+        # `js_build_contract.mjs`, `framework_route_reason` and the
+        # Vitest branch of the TesterAgent were all written for. Every
+        # earlier JS finding in this project came from a Next.js run;
+        # nothing has ever measured the plainer Vite + React shape the
+        # built-in contract claims to serve.
+        "id": "react-todo",
+        # npm install, a Vite build and a Vitest suite on top of the
+        # ordinary plan cost. Measured against the 600s default this
+        # would be the `django-webapp` story again.
+        "timeout_s": 1500,
+        "task": REACT_TODO,
+        "files": {},
+        "success_cmds": [
+            # First, because it installs node_modules for everything
+            # below it and because a project that does not build cannot
+            # be judged on anything else.
+            _react_probe("build"),
+            _react_probe("store"),
+            _react_probe("render"),
+            _react_probe("interact"),
+            # The agent's own suite, last and alongside ground truth.
+            # `--run` rather than bare `npm test`: Vitest watches by
+            # default, and a ground-truth command that never returns is
+            # measured by the harness's 120s timeout instead of by the
+            # artifact.
+            "npm test -- --run",
+        ],
+        "language": "javascript",
     },
     {
         "id": "multi-file",

@@ -14,6 +14,7 @@ The whole stage is best-effort: no entry point, non-Python projects, or a
 headless environment (no display) all skip silently rather than fail.
 """
 
+import json
 import logging
 import os
 import re
@@ -812,6 +813,62 @@ def _run_js_build_verification(memory, executor, coder, display,
     return False, f"Production build failed: {(out or '')[-1000:]}"
 
 
+_STYLE_FILE_RE = re.compile(r"[\w./\\-]+\.(?:css|scss|sass|less|styl)\b",
+                            re.IGNORECASE)
+HELD_GATES_PATH = os.path.join(".agentchanti", "style_fix_gates.json")
+
+
+def _held_gates(executor, drift) -> list[dict]:
+    """Ledger gates the style repair must keep green.
+
+    Measured 2026-11-21, "make the home page aesthetic": step 1.2's gate
+    asserted `.home-page .home-main { grid-template-columns }` inside the
+    48rem media query, and passed. Six rendered classes had no rule at all,
+    and the repair correctly added them — and also removed that grid rule,
+    which was dead (`.home-main` wraps a single `.home-layout`, the real
+    grid). The repair exited green against the style check alone, the
+    monotonic check found gate 1.2 red one stage later, and a run whose
+    every postcondition held reported GATE CONFLICT and failed.
+
+    Held: a recorded gate that names a stylesheet or a markup file the
+    drift report names, that is not a suite (the monotonic check already
+    weighs suites), and that passes NOW — a gate already red cannot be a
+    condition of exit, or the loop could never finish.
+    """
+    from .wave_snapshots import get_gate_ledger, is_suite_gate
+    markup = {f.replace("\\", "/") for files in drift.unstyled.values()
+              for f in files}
+    held = []
+    for cmd, step in get_gate_ledger().gates().items():
+        if is_suite_gate(cmd):
+            continue
+        norm = cmd.replace("\\", "/")
+        if not (_STYLE_FILE_RE.search(cmd) or any(m in norm for m in markup)):
+            continue
+        try:
+            ok, _out = executor.run_command(cmd, timeout=120)
+        except Exception:                          # never fail a run
+            continue
+        if ok:
+            held.append({"cmd": cmd, "step": step})
+    return held
+
+
+def _write_held_gates(held: list[dict]) -> str | None:
+    if not held:
+        return None
+    try:
+        os.makedirs(os.path.dirname(HELD_GATES_PATH), exist_ok=True)
+        with open(HELD_GATES_PATH, "w", encoding="utf-8") as fh:
+            json.dump(held, fh, indent=2)
+    except OSError:
+        return None
+    _logger.info("[SmokeTest] style repair must also keep %d plan gate(s) "
+                 "green: %s", len(held),
+                 ", ".join(h["step"] or "?" for h in held))
+    return HELD_GATES_PATH.replace("\\", "/")
+
+
 def _verify_style_coupling(memory, executor, coder, display, task,
                            language, cfg, project_dir: str
                            ) -> tuple[bool, str]:
@@ -856,17 +913,24 @@ def _verify_style_coupling(memory, executor, coder, display, task,
         return True, ""
 
     # The same check, as a command, so the fix is held to the real thing
-    # rather than the model's opinion of it.
+    # rather than the model's opinion of it — and to the plan gates it
+    # could break, so it cannot exit green on a tree the monotonic check
+    # will reject one stage later (see `_held_gates`).
     gate = (f"python -m agentchanti.orchestrator.style_coupling "
             f"{project_dir or '.'}")
+    held_path = _write_held_gates(_held_gates(executor, drift))
+    if held_path:
+        gate += f" --keep-gates {held_path}"
     tools = build_step_tools(executor, memory, project_root=".")
     recovered, info = run_recovery_loop(
         llm_client, tools,
         step_text=("Make the stylesheet and the markup agree on class "
-                   "names. Rename the CSS selectors to match what the "
-                   "components already render — do NOT rename the "
-                   "className values in the markup unless the component "
-                   "is clearly the wrong one."),
+                   "names. Where a class has no rule at all, ADD one; where "
+                   "a rule exists under a different name, rename the CSS "
+                   "selector to match what the components already render. "
+                   "Do NOT delete or restructure existing rules, and do "
+                   "NOT rename the className values in the markup unless "
+                   "the component is clearly the wrong one."),
         task=task,
         error_info=drift.describe(),
         display=_status_only(display, "Style coupling"),

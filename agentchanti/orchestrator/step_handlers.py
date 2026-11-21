@@ -1433,9 +1433,22 @@ def _detect_subproject_root(memory: FileMemory) -> str | None:
     # (_cmd_output/, _fix_output/, _search_context/) and are excluded;
     # directories like __tests__/ and __mocks__/ are legitimate.
     _internal = ('_cmd_output/', '_fix_output/', '_search_context/')
+    # A dot-directory is never a sub-project root: `.git/`, `.github/`,
+    # `.vscode/` hold metadata ABOUT the project, not the project. The
+    # filesystem scan below already skips them; this filter did not.
+    #
+    # Measured 2026-11-19: to hide a copied `node.exe` the agent edited
+    # `.git/info/exclude`, which became the ONLY nested path in memory, so
+    # the single-first-component rule answered `.git/` — a rule that
+    # deliberately outranks the root-manifest guard. Every later step then
+    # ran `npm install` in `.git` and had its gates rewritten to
+    # `cd .git && ...`, which read files that live at the root; step 4.1
+    # stalled on 7 identical verdicts over correct code and the run failed
+    # at wave 4 of 9.
     nested_paths = [
         p for p in all_files
         if not p.startswith(_internal) and '/' in p
+        and not p.replace('\\', '/').lstrip('/').startswith('.')
     ]
     if not nested_paths:
         # This is the normal, correct outcome for a flat project — not a

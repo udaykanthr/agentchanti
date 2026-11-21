@@ -33,6 +33,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -134,23 +136,58 @@ def parse_loop_stats(log_text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def parse_model_spec(spec: str) -> tuple[str, str]:
+    """``provider:model`` -> ``(provider, model)``, splitting ONCE.
+
+    Ollama tags carry their own colon (`glm-5.3:cloud`,
+    `gpt-oss:120b-cloud`), so a greedy split would hand the provider a
+    model named `glm-5.3` and silently benchmark something that does not
+    exist. Only the first colon separates.
+    """
+    provider, _, model = spec.partition(":")
+    provider, model = provider.strip(), model.strip()
+    if not provider or not model:
+        raise ValueError(
+            f"--models entry {spec!r} is not 'provider:model' "
+            "(e.g. openai:gpt-5.6-terra, ollama:glm-5.3:cloud)")
+    return provider, model
+
+
 def _build_config(base_config: str, agent_loop: bool,
-                  plan_mode: str | None = None) -> str:
-    """Base yaml with harness overrides appended (last key wins in yaml
-    loaders that dict-merge; agentchanti's loader reads top-level keys,
-    so strip any existing overridden lines first)."""
-    lines = [
-        ln for ln in base_config.splitlines()
-        if not ln.strip().startswith(("agent_loop:", "agent_loop_max_turns:",
-                                      "plan_mode:"))
-    ]
-    lines += [
-        f"agent_loop: {'true' if agent_loop else 'false'}",
-        "agent_loop_max_turns: 8",
-    ]
+                  plan_mode: str | None = None,
+                  model_spec: str | None = None) -> str:
+    """Base yaml with harness overrides applied.
+
+    Loaded and re-dumped rather than line-filtered, because the model
+    axis has to reach `models.escalation`, which is nested — and a
+    nested key is exactly what appending a top-level line cannot touch.
+    Comments and key order are lost, which costs nothing: the file is
+    written into a throwaway workdir and never read by a person.
+    """
+    cfg = yaml.safe_load(base_config) or {}
+    cfg["agent_loop"] = bool(agent_loop)
+    cfg["agent_loop_max_turns"] = 8
     if plan_mode:
-        lines.append(f"plan_mode: {plan_mode}")
-    return "\n".join(lines) + "\n"
+        cfg["plan_mode"] = plan_mode
+
+    if model_spec:
+        provider, model = parse_model_spec(model_spec)
+        cfg["provider"] = provider
+        cfg["model"] = model
+        # The escalation model moves WITH the arm, deliberately. Left
+        # pointing at the config's own model, every arm that reaches
+        # `_run_diagnosis_loop`'s third attempt would finish its hardest
+        # step on one shared strong model, and the column would be
+        # measuring that model rather than the arm's. The run would
+        # still "pass"; it just would not be the comparison asked for.
+        models = dict(cfg.get("models") or {})
+        models["escalation"] = model
+        models["escalation_provider"] = provider
+        cfg["models"] = models
+        # Embeddings are the KB's, not the agent's, and are held
+        # constant across arms for the same single-variable reason.
+
+    return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
 
 
 # Clears VERIFY_X509_STRICT on urllib3's SSL contexts. Python 3.13-era
@@ -255,16 +292,23 @@ def _seed_workdir(workdir: Path, task: dict, config_text: str) -> None:
 def run_one(task: dict, agent_loop: bool, base_config: str,
             use_truststore: bool, keep_workdirs: bool,
             plan_mode: str | None = None,
-            ca_bundle: str | None = None) -> dict:
+            ca_bundle: str | None = None,
+            model_spec: str | None = None) -> dict:
     mode = "on" if agent_loop else "off"
-    label = mode + (f"-{plan_mode}" if plan_mode else "")
+    model_slug = (re.sub(r"[^A-Za-z0-9.-]+", "-", model_spec)
+                  if model_spec else "")
+    label = (mode
+             + (f"-{plan_mode}" if plan_mode else "")
+             + (f"-{model_slug}" if model_slug else ""))
     workdir = Path(tempfile.mkdtemp(
         prefix=f"ab_{task['id']}_{label}_"))
-    config_text = _build_config(base_config, agent_loop, plan_mode)
+    config_text = _build_config(base_config, agent_loop, plan_mode,
+                                model_spec)
     _seed_workdir(workdir, task, config_text)
 
     print(f"  [{task['id']} / loop={mode}"
-          f"{f' / plan={plan_mode}' if plan_mode else ''}] "
+          f"{f' / plan={plan_mode}' if plan_mode else ''}"
+          f"{f' / model={model_spec}' if model_spec else ''}] "
           f"running in {workdir} ...",
           flush=True)
     started = time.monotonic()
@@ -351,6 +395,7 @@ def run_one(task: dict, agent_loop: bool, base_config: str,
     result = {
         "task": task["id"],
         "agent_loop": agent_loop,
+        "model": model_spec or "(config default)",
         "plan_mode": plan_mode or "(config default)",
         "ground_truth": ground_truth,
         "pipeline_claim": parse_pipeline_claim(log_text),
@@ -378,7 +423,8 @@ def _fmt(n) -> str:
 
 
 def print_table(results: list[dict]) -> None:
-    hdr = (f"{'task':<20} {'loop':<5} {'plan':<9} {'truth':<7} {'claim':<6} "
+    hdr = (f"{'task':<20} {'model':<24} {'loop':<5} {'plan':<9} "
+           f"{'truth':<7} {'claim':<6} "
            f"{'evidence':<22} "
            f"{'total':>9} {'sent':>9} {'cached':>9} {'cch%':>5} "
            f"{'fullpr':>9} {'recv':>8} {'time_s':>7}  loop_stats")
@@ -388,10 +434,14 @@ def print_table(results: list[dict]) -> None:
         plan = r.get("plan_mode") or "-"
         if plan == "(config default)":
             plan = "-"
+        model = r.get("model") or "-"
+        if model == "(config default)":
+            model = "-"
         pct = r.get("cached_pct")
         truth = ("TIMEOUT" if r.get("timed_out")
                  else "PASS" if r["ground_truth"] else "FAIL")
-        print(f"{r['task']:<20} {'on' if r['agent_loop'] else 'off':<5} "
+        print(f"{r['task']:<20} {model[:24]:<24} "
+              f"{'on' if r['agent_loop'] else 'off':<5} "
               f"{plan:<9} "
               f"{truth:<7} "
               f"{str(r['pipeline_claim']):<6} "
@@ -404,6 +454,10 @@ def print_table(results: list[dict]) -> None:
               f"{(r['loop_stats'] or '-')[:40]}")
 
 
+def _write_results(results: list[dict], out_path: Path) -> None:
+    out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", required=True,
@@ -412,6 +466,12 @@ def main() -> None:
                     help="Comma-separated task ids (default: all)")
     ap.add_argument("--modes", default="on,off",
                     help="Which agent_loop modes to run: on, off, or on,off")
+    ap.add_argument("--models", default="",
+                    help="Optional model axis: comma-separated "
+                         "provider:model specs, e.g. "
+                         "'openai:gpt-5.6-terra,ollama:glm-5.3:cloud'. "
+                         "Empty = use the config's own provider/model. "
+                         "models.escalation moves with each arm.")
     ap.add_argument("--plan-modes", default="",
                     help="Optional plan_mode axis: content, intent, or "
                          "content,intent (empty = use the config's value)")
@@ -432,26 +492,45 @@ def main() -> None:
     for p in plan_modes:
         if p is not None and p not in ("content", "intent"):
             ap.error(f"invalid --plan-modes value: {p}")
+    model_specs: list[str | None] = [
+        m.strip() for m in args.models.split(",") if m.strip()
+    ] or [None]
+    for m in model_specs:
+        if m is not None:
+            try:
+                parse_model_spec(m)
+            except ValueError as exc:
+                ap.error(str(exc))
 
     ca_bundle = _build_ca_bundle() if args.truststore else None
     if ca_bundle:
         print(f"TLS via CA bundle: {ca_bundle}")
 
-    print(f"Running {len(tasks)} task(s) x {len(modes)} loop mode(s) x "
-          f"{len(plan_modes)} plan mode(s)")
-    results = []
-    for task in tasks:
-        for agent_loop in modes:
-            for plan_mode in plan_modes:
-                results.append(run_one(task, agent_loop, base_config,
-                                       args.truststore, args.keep_workdirs,
-                                       plan_mode=plan_mode,
-                                       ca_bundle=ca_bundle))
-
     out_dir = REPO_ROOT / "benchmarks" / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"ab_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+    total_runs = (len(tasks) * len(modes) * len(plan_modes)
+                  * len(model_specs))
+    print(f"Running {len(tasks)} task(s) x {len(modes)} loop mode(s) x "
+          f"{len(plan_modes)} plan mode(s) x {len(model_specs)} model(s) "
+          f"= {total_runs} run(s)")
+    results = []
+    for task in tasks:
+        for model_spec in model_specs:
+            for agent_loop in modes:
+                for plan_mode in plan_modes:
+                    results.append(run_one(
+                        task, agent_loop, base_config,
+                        args.truststore, args.keep_workdirs,
+                        plan_mode=plan_mode,
+                        ca_bundle=ca_bundle,
+                        model_spec=model_spec))
+                    # Written after every run, not only at the end: a
+                    # model axis makes this a multi-hour job, and a
+                    # crash four arms in must not discard the three
+                    # that finished.
+                    _write_results(results, out_path)
 
     print_table(results)
     print(f"\nResults written to {out_path}")

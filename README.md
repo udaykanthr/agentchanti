@@ -292,6 +292,40 @@ source .venv/bin/activate        # Linux/macOS
 > would add an attack surface without adding any value.
 
 
+### Running on a local small model
+
+The built-in defaults are sized for a cloud model on a large task. If you
+are serving a 7B–14B locally through Ollama or LM Studio, two settings
+are worth changing before your first run:
+
+```yaml
+context_window: 20000            # match what the server actually loaded
+max_output_tokens: 1024          # local only — see the warning below
+planner_max_output_tokens: 8192
+```
+
+`context_window` is never sent to the server — AgentChanti budgets
+prompts with it. Set it higher than the context the model was loaded with
+and it will build prompts the model cannot hold.
+
+Two traps worth knowing up front:
+
+- **A context length the machine cannot hold is not a clean error.**
+  Measured 2026-10-22, a 12B loaded at a 120k context answered a
+  29-token prompt with nothing but `<unused24>` repeated, at 0.6 t/s and
+  at every temperature. Reloaded at 20k: 22 t/s and correct output. If a
+  local model emits repeated special tokens, lower the context at load
+  time and reload before suspecting the model file.
+- **`max_output_tokens: 1024` is a local-only setting.** On a cloud
+  reasoning model the cap bounds hidden reasoning *and* the answer
+  together, so a low cap returns empty replies — measured on
+  `gpt-5.6-terra` at `reasoning_effort: high`, 521 tokens billed and no
+  visible text, at the 16384 default.
+
+Full table and reasoning: [Tuning for local small models and small
+tasks](documentation.md#tuning-for-local-small-models-and-small-tasks).
+
+
 ### Optional: external tools over MCP
 
 AgentChanti can reach a **live external application** through a [Model
