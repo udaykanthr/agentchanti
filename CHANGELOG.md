@@ -6,6 +6,44 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+## 0.13.1 — 2026-12-04
+
+A bugfix release. The main fix is a regression from 0.13.0: every resumed
+run crashed before its first step.
+
+### Fixed
+
+- **`--resume` and auto-resume no longer crash before the first step.**
+  The external-state capture added in 0.13.0 read the MCP bridge from a
+  variable that only the fresh-planning path assigned. Resuming from a
+  checkpoint skips planning, so the run died with `UnboundLocalError`. The
+  traceback went only to the log because the live display owned the
+  terminal, so the run appeared to exit without a message. The capture now
+  asks the bridge module for the active bridge, which both paths have
+  attached by then.
+
+- **`.git/` is no longer detected as a sub-project root.** Dot-directories
+  are skipped when looking for the project's real root. `write_file` and
+  `edit_file` now refuse paths inside VCS metadata (`.git`, `.hg`, `.svn`,
+  …). `.gitignore` and `.github/` stay writable.
+
+- **An inline script that only mentions a dev server is no longer
+  refused.** A `node -e` or `python -c` gate that asserted a README contains
+  `npm run dev` was refused as if it started the server, eight times in one
+  run. `cmd /c` and `bash -c` payloads that really start one are still
+  refused.
+
+- **The smoke test's style repair can no longer delete rules a plan gate
+  asserts.** The repair now checks the green plan gates that name a
+  stylesheet or the drifted markup (`style_coupling --keep-gates`). A repair
+  that removes an asserted rule therefore fails inside the repair loop,
+  instead of surfacing afterwards as a GATE CONFLICT. The repair prompt now
+  says to add missing rules and leave existing ones alone.
+
+### Changed
+
+- LM Studio requests use temperature 0.2.
+
 ## 0.13.0 — 2026-10-18
 
 A run can reach a **live external application** through an MCP server — a
