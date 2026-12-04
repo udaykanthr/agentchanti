@@ -1,13 +1,9 @@
 <p align="center">
-<pre>
-     _                    _      ____ _                 _   _
-    / \   __ _  ___ _ __ | |_   / ___| |__   __ _ _ __ | |_(_)
-   / _ \ / _` |/ _ \ '_ \| __| | |   | '_ \ / _` | '_ \| __| |
-  / ___ \ (_| |  __/ | | | |_  | |___| | | | (_| | | | | |_| |
- /_/   \_\__, |\___|_| |_|\__|  \____|_| |_|\__,_|_| |_|\__|_|
-         |___/
-                  ━━  A u t o n o m o u s   C o d e r  ━━
-</pre>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/udaykanthr/agentchanti/main/docs/branding/banner-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/udaykanthr/agentchanti/main/docs/branding/banner-light.png">
+    <img src="https://raw.githubusercontent.com/udaykanthr/agentchanti/main/docs/branding/banner-light.png" alt="AgentChanti — Autonomous Coder" width="640">
+  </picture>
 </p>
 
 <p align="center">
@@ -17,10 +13,21 @@
 
 <p align="center">
   <a href="https://pypi.org/project/agentchanti/"><img src="https://img.shields.io/pypi/v/agentchanti?cacheSeconds=300" alt="PyPI version"></a>
+  <a href="https://github.com/udaykanthr/agentchanti/actions/workflows/ci.yml"><img src="https://github.com/udaykanthr/agentchanti/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/LLM-Local%20%2B%20Cloud-orange" alt="Local + Cloud">
   <img src="https://img.shields.io/badge/providers-Ollama%20%7C%20LM%20Studio%20%7C%20OpenAI%20%7C%20Gemini%20%7C%20Claude-blueviolet" alt="Multiple Providers">
+</p>
+
+<p align="center">
+  <a href="#the-problem-with-all-tasks-completed-successfully">Why</a> ·
+  <a href="#quick-start-demo">Demo</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#rag-architecture">RAG</a> ·
+  <a href="#optional-external-tools-over-mcp">MCP</a> ·
+  <a href="documentation.md">Docs</a>
 </p>
 
 ```bash
@@ -28,7 +35,7 @@ pipx install agentchanti   # or: pip install agentchanti
 agentchanti --help
 ```
 
-Full installation options (venv, editable, convenience scripts) are [further down](#installation).
+Full installation options (pipx, venv, editable, convenience scripts) are [further down](#installation).
 
 ---
 
@@ -83,11 +90,15 @@ artifact that failed its checks.
 
 ## Quick-Start Demo
 
-![AgentChanti in action — Global KB registry + live agent pipeline](docs/demo.gif)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/udaykanthr/agentchanti/main/docs/demo.gif" alt="AgentChanti in action — Global KB registry + live agent pipeline">
+</p>
 
 Full 7-minute walkthrough on YouTube — installation, configuration step-by-step, main features, and a first end-to-end task run (recorded against v0.1.1):
 
-[![7-minute quick-start walkthrough](https://img.youtube.com/vi/DOUavSTMobI/0.jpg)](https://www.youtube.com/watch?v=DOUavSTMobI)
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=DOUavSTMobI"><img src="https://img.youtube.com/vi/DOUavSTMobI/0.jpg" alt="7-minute quick-start walkthrough" width="480"></a>
+</p>
 
 ## What is AgentChanti?
 
@@ -189,20 +200,20 @@ AgentChanti uses a **4-phase Retrieval-Augmented Generation (RAG)** system to gi
                    ▼
 ┌──────────────────────────────────────────────────────────────┐
 │  Phase 1: Code Graph        Tree-sitter AST parsing          │
-│  ───────────────────        Classes, functions, imports,      │
-│                             call edges → NetworkX graph       │
+│  ───────────────────        Classes, functions, imports,     │
+│                             call edges → NetworkX graph      │
 ├──────────────────────────────────────────────────────────────┤
 │  Phase 2: Semantic KB       Embed symbols → SQLite vectors   │
-│  ────────────────────       Cosine similarity search          │
-│                             Graph-enriched results            │
+│  ────────────────────       Cosine similarity search         │
+│                             Graph-enriched results           │
 ├──────────────────────────────────────────────────────────────┤
 │  Phase 3: Global KB         Error-fix dictionary (regex)     │
-│  ──────────────────         Coding patterns, ADRs             │
-│                             Behavioral instructions           │
+│  ──────────────────         Coding patterns, ADRs            │
+│                             Behavioral instructions          │
 ├──────────────────────────────────────────────────────────────┤
 │  Phase 4: Context Builder   Intent detection (error/review)  │
 │  ────────────────────────   Retrieve → rank → budget (4000t) │
-│                             Inject into agent prompt          │
+│                             Inject into agent prompt         │
 └──────────────────┬───────────────────────────────────────────┘
                    ▼
 ┌──────────────────────────────────────────────────────────────┐
@@ -218,11 +229,11 @@ AgentChanti uses a **4-phase Retrieval-Augmented Generation (RAG)** system to gi
 | **Context Builder** | Assembles retrieved context per-step with token budgeting and priority ranking | In-memory |
 
 Additional capabilities:
-- **Project Orientation** -- auto-detects language, framework, test runner, and directory structure; injects as a grounding block in every prompt
-- **Runtime Watcher** -- monitors file changes during execution and triggers incremental re-indexing in the background
-- **Smart Startup** -- < 10ms for unchanged projects; incremental or full re-index only when needed
+- **Project Orientation** — auto-detects language, framework, test runner, and directory structure; injects as a grounding block in every prompt
+- **Runtime Watcher** — monitors file changes during execution and triggers incremental re-indexing in the background
+- **Smart Startup** — < 10ms for unchanged projects; incremental or full re-index only when needed
 
-All storage is local SQLite -- no external vector database required. See [documentation.md](documentation.md#rag-architecture) for the full technical deep-dive.
+All storage is local SQLite — no external vector database required. See [documentation.md](documentation.md#rag-architecture) for the full technical deep-dive.
 
 ---
 
@@ -232,8 +243,7 @@ All storage is local SQLite -- no external vector database required. See [docume
 
 - **Python 3.10+** ([python.org](https://www.python.org/downloads/))
 - **Git** ([git-scm.com](https://git-scm.com/))
-
-- A local LLM server **or** a cloud API key
+- A local LLM server ([Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai)) **or** a cloud API key (OpenAI, Gemini, Anthropic)
 
 ### Installation
 
@@ -291,7 +301,6 @@ source .venv/bin/activate        # Linux/macOS
 > upgrades — wrapping that in a shell script downloaded over HTTPS
 > would add an attack surface without adding any value.
 
-
 ### Running on a local small model
 
 The built-in defaults are sized for a cloud model on a large task. If you
@@ -324,7 +333,6 @@ Two traps worth knowing up front:
 
 Full table and reasoning: [Tuning for local small models and small
 tasks](documentation.md#tuning-for-local-small-models-and-small-tasks).
-
 
 ### Optional: external tools over MCP
 
@@ -522,6 +530,9 @@ A server given neither `allow:` nor `read_only: true` is **rejected at
 load** rather than merely limited, so it is reported as unusable and the
 exit is non-zero.
 
+<details>
+<summary><b>Adding, removing and scoping servers</b></summary>
+
 To add one:
 
 ```bash
@@ -579,6 +590,8 @@ you name a scope.
 There is no `local` scope: agentchanti has no per-project private store,
 only the file itself.
 
+</details>
+
 ---
 
 ## Documentation
@@ -595,7 +608,7 @@ Contributions are welcome! Feel free to open issues or submit pull requests.
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/my-feature`)
-3. Run the tests: `python -m pytest tests/ -v`
+3. Run the tests and the linter: `python -m pytest tests/ -v` and `ruff check .`
 4. Commit and push
 5. Open a pull request
 
