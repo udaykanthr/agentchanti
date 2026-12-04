@@ -348,21 +348,61 @@ def find_style_drift(root: str = ".") -> StyleDrift | None:
     return drift
 
 
+def _broken_kept_gates(path: str) -> list[str]:
+    """Reports for the held gates in *path* that no longer pass.
+
+    The file is written by the smoke test before its style repair runs:
+    the plan gates that were green at that moment and name a file the
+    repair may edit. A repair is a fix only if they stay green.
+    """
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            held = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    from ..executor import Executor
+    executor = Executor()
+    broken = []
+    for entry in held if isinstance(held, list) else []:
+        cmd = (entry or {}).get("cmd") if isinstance(entry, dict) else None
+        if not cmd:
+            continue
+        ok, out = executor.run_command(cmd, timeout=120)
+        if not ok:
+            broken.append(
+                f"previously-passing gate of step {entry.get('step') or '?'} "
+                f"now FAILS — the style fix must keep it green (restore what "
+                f"it asserts, or add to it; do not remove existing rules):\n"
+                f"  {cmd}\n  {(out or '').strip()[-600:]}")
+    return broken
+
+
 def main(argv: list[str] | None = None) -> int:
     import sys
     argv = list(sys.argv[1:] if argv is None else argv)
+    keep = None
+    if "--keep-gates" in argv:
+        i = argv.index("--keep-gates")
+        keep = argv[i + 1] if i + 1 < len(argv) else None
+        del argv[i:i + 2]
     root = argv[0] if argv else "."
+    broken_gates = _broken_kept_gates(keep) if keep else []
     drift = find_style_drift(root)
+    status = 0
     if drift is None:
         print("style-coupling: not judged (framework, nesting or no markup)")
-        return 0
-    if not drift.broken:
+    elif not drift.broken:
         print(f"style-coupling: OK — every class in {drift.markup_files} "
               f"markup file(s) is defined across {drift.style_files} "
               f"stylesheet(s)")
-        return 0
-    print(drift.describe())
-    return 1
+    else:
+        print(drift.describe())
+        status = 1
+    for report in broken_gates:
+        print(report)
+        status = 1
+    return status
 
 
 if __name__ == "__main__":       # usable as a gate: exit 1 == drift

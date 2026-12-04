@@ -15,6 +15,7 @@ Complete reference for the AgentChanti multi-agent AI coding system.
 3. [Configuration](#configuration)
    - [Priority Order](#priority-order)
    - [YAML Config File](#yaml-config-file)
+   - [Tuning for local small models and small tasks](#tuning-for-local-small-models-and-small-tasks)
    - [Environment Variables](#environment-variables)
 4. [LLM Provider Setup](#llm-provider-setup)
    - [Ollama](#ollama)
@@ -360,6 +361,8 @@ checkpoint_file: .agentchanti_checkpoint.json
 # ── LLM Behavior ───────────────────────────────────────
 llm_max_retries: 3
 llm_retry_delay: 2.0
+max_output_tokens: 16384         # ceiling per reply, not a spend
+planner_max_output_tokens: 32768 # floored at max_output_tokens
 
 # ── Custom Pricing (per 1M tokens) ─────────────────────
 pricing:
@@ -375,6 +378,71 @@ plugins:
   - my_package.plugins.LintPlugin
   - my_package.plugins.DeployPlugin
 ```
+
+### Tuning for local small models and small tasks
+
+The defaults are sized for a cloud model on a large task. A local 7B–14B
+served by Ollama or LM Studio has a much smaller context and no hidden
+reasoning channel, so a different set is better — and three of these
+settings have been measured doing damage when left at the wrong value.
+
+| Setting | Default | Local small model | Why |
+|---|---|---|---|
+| `context_window` | `8192` | **match what the server loaded** | AgentChanti never sends this to the server; it budgets prompts with it (`CONTEXT_WINDOW * 0.8` for CODE-step context, `* 0.3` for slim context). Set higher than the loaded context and it builds prompts the model cannot hold. |
+| `max_output_tokens` | `16384` | `1024`–`4096` for small tasks | A ceiling, not a spend — a reply that fits costs the same. Lowering it only helps by bounding a runaway local model. See the warning below before using it with a cloud model. |
+| `planner_max_output_tokens` | `32768` | `8192` | Floored at `max_output_tokens`, so lowering that alone does not lower this. A plan cut at the cap is **discarded and regenerated**, so this must leave room inside the loaded context. |
+| `agent_loop_max_turns` | `8` | `8`–`10` | Each turn re-sends the conversation. A small model needing more turns is usually a sign the step is too large, not that the budget is. |
+| `review_mode` | `full` | `full` | Cheap locally — there is no per-token bill. |
+
+A local 12B on a 20k context, for a single-file task:
+
+```yaml
+provider: lm_studio
+model: your-local-model
+context_window: 20000            # whatever the server is loaded with
+max_output_tokens: 1024
+planner_max_output_tokens: 8192
+agent_loop: true
+agent_loop_max_turns: 10
+```
+
+> **Do not carry `max_output_tokens: 1024` over to a cloud model.** On a
+> provider that bills hidden reasoning against the output budget (OpenAI
+> `gpt-5.x` with `reasoning_effort`, Anthropic extended thinking) the cap
+> bounds reasoning *and* answer together. Measured on `gpt-5.6-terra` at
+> `reasoning_effort: high`: 521 completion tokens billed and **empty
+> text**, three identical retries, then the step died — at the 16384
+> default. The client's reasoning-burn detector treats a cap hit with
+> under 25% visible output as a burn, which at 1024 is 256 tokens, so a
+> high-effort model trips it on nearly every call. This matters most for
+> `models.escalation`, which is the last resort before a step fails.
+
+#### Context length is a load-time setting, and getting it wrong is not a clean error
+
+The context length that matters is the one **the server loaded the model
+with**, not `context_window` in this file. Ask for more than the machine
+can hold and llama.cpp does not refuse — it allocates a KV cache that
+does not fit, and the model emits garbage from the first token.
+
+Measured 2026-10-22 on `gemma-4-12b-it-qat` in LM Studio, loaded at a
+120k context on a machine that could not hold the cache:
+
+```
+prompt: "Say the single word: hello"     (29 prompt tokens)
+output: '<unused24><unused24><unused24>...'   (every token, at temp 0.1 and 1.0)
+        0.6 tokens/sec
+```
+
+`<unused24>` is a reserved slot in Gemma's vocabulary. Reloading the same
+model at a 20k context fixed it outright — 22 t/s, `truncated = 0`, zero
+graph reallocations, and coherent output. Nothing about the prompt, the
+sampler or the output cap was involved: a 29-token prompt failed, and the
+output was identical at two temperatures.
+
+So if a local model produces repeated special tokens or one repeated
+word, **lower the context length at load time and reload** before
+suspecting the model file or the client. A prompt-length problem gets
+worse with longer prompts; this one does not care.
 
 ### Environment Variables
 
@@ -1256,6 +1324,28 @@ agentchanti "task" --no-stream
 
 ### "Empty response" after retries
 The model may be too small or the context overflowing. Try a larger model, increasing `context_window`, or `--no-embeddings`.
+
+On a **cloud reasoning model** this usually means the opposite — the
+output budget is too *small*. Hidden reasoning is billed against
+`max_output_tokens`, so a low cap can be spent entirely on reasoning with
+no visible text left; the log says `Response hit the output-token limit`
+or reports a burn with few visible tokens. Raise `max_output_tokens` or
+lower `reasoning_effort`. See
+[Tuning for local small models and small tasks](#tuning-for-local-small-models-and-small-tasks).
+
+### Local model returns repeated special tokens or one repeated word
+Output like `<unused24><unused24>...`, `!!!!!!`, or one word forever is a
+**load-time context problem**, not a prompt, sampler or client problem.
+A context length the machine cannot hold gives llama.cpp a KV cache that
+does not fit, and it produces garbage from the first token rather than
+failing cleanly. Lower the context length in Ollama / LM Studio, reload
+the model, and set `context_window` in `.agentchanti.yaml` to match.
+
+Two things identify it quickly: generation is far slower than the model
+should be, and a trivially short prompt fails the same way as a long one
+at any temperature. Measured 2026-10-22 on a 12B at a 120k context —
+0.6 t/s and pure `<unused24>` on a 29-token prompt; reloaded at 20k,
+22 t/s and correct output.
 
 ### Authentication errors (OpenAI / Gemini / Anthropic)
 Ensure your API key is set via environment variable or `.agentchanti.yaml`:

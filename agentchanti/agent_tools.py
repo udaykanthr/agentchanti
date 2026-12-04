@@ -307,6 +307,42 @@ def toolchain_shim(rel_path: str) -> Optional[str]:
     return None
 
 
+_VCS_DIRS = frozenset({".git", ".hg", ".svn", ".bzr", "_darcs", ".jj"})
+
+
+def vcs_metadata_reason(rel_path: str) -> Optional[str]:
+    """The version-control directory *rel_path* lies inside, if any.
+
+    Nothing a step builds belongs in `.git/`: it is the user's repository
+    state, not project source, and the run's own checkpoints and wave
+    snapshots live there. Measured 2026-11-19: the agent edited
+    `.git/info/exclude` to hide a toolchain binary it had copied into the
+    project, and that one recorded path made the sub-project detector
+    answer `.git/` for the rest of the run. Judged on any path component,
+    so `.git/hooks/pre-commit` is refused as readily as `.git/config`.
+    """
+    parts = [p for p in re.split(r"[\\/]+", rel_path or "") if p and p != "."]
+    for part in parts[:-1]:
+        if part.lower() in _VCS_DIRS:
+            return part
+    return None
+
+
+def _vcs_refusal(path: str, rel: str, verb: str) -> Optional[str]:
+    vcs = vcs_metadata_reason(rel)
+    if vcs is None:
+        return None
+    log.warning("[AgentTools] refused %s inside version-control metadata "
+                "'%s'", verb, rel)
+    return (
+        f"ERROR: refusing to {verb} '{path}'. It is inside '{vcs}/', which is "
+        f"the user's version-control state, not project source - nothing a "
+        f"step builds belongs there. If a file should not be committed, add "
+        f"it to the project's .gitignore; if a gate cannot pass without "
+        f"changing the repository or the toolchain, that is a defect in the "
+        f"GATE - say so in your summary.")
+
+
 _BARE_NPM_INSTALL_RE = re.compile(
     r"^\s*npm\s+(?:i|install|add)\s+(?!-)(?P<rest>\S.*)$", re.IGNORECASE)
 
@@ -328,9 +364,43 @@ _DEV_SERVER_RE = re.compile(
     re.IGNORECASE)
 
 
+# The payload of an inline interpreter script — `node -e "..."`,
+# `python -c "..."` — is source code for that interpreter, not a command
+# the shell runs. Interpreter flags may sit between the binary and -e/-c
+# (`node --input-type=module -e ...`), and cmd.exe payloads escape inner
+# double quotes as `\"`.
+_INLINE_SCRIPT_PAYLOAD_RE = re.compile(
+    r"""(\b(?:node|python3?|py|deno|bun)(?:\.exe)?"""
+    r"""(?:\s+--?[\w-]+(?:=\S+)?)*?\s+(?:-e|--eval|-p|--print|-c)\s+)"""
+    r"""("(?:\\.|[^"\\])*"|'[^']*')""",
+    re.IGNORECASE)
+
+
+def _blank_inline_scripts(command: str) -> str:
+    return _INLINE_SCRIPT_PAYLOAD_RE.sub(lambda m: m.group(1) + '""',
+                                         command)
+
+
 def dev_server_reason(command: str) -> str | None:
-    """Why *command* would start a server that never exits, or None."""
-    if not command or not _DEV_SERVER_RE.search(command):
+    """Why *command* would start a server that never exits, or None.
+
+    Judged on the command with inline script payloads blanked. Measured
+    2026-11-20 on a React homepage/login/dashboard run: a README gate,
+
+        node -e "...readFileSync('README.md','utf8'); for(const value of
+                 ['npm install','npm run dev', ...]) a.ok(s.includes(value))"
+
+    asserted that the README DOCUMENTS `npm run dev`, and was refused as a
+    dev server on every run — 8 refusals across the step and its recovery,
+    `gate STALLED`, and a failed pipeline over a project whose other 14
+    steps all passed and whose independent contract passed. A string literal inside a script
+    is not a command. Only interpreter payloads are blanked: the quoted
+    argument of `cmd /c "npm run dev"` or `bash -c "..."` IS a command and
+    is still refused. A script that spawns a server through child_process
+    is not caught; the job object reaps it at timeout.
+    """
+    if not command or not _DEV_SERVER_RE.search(
+            _blank_inline_scripts(command)):
         return None
     return (
         f"ERROR: refusing to run '{command.strip()[:160]}'. It starts a "
@@ -1058,6 +1128,9 @@ class AgentTools:
         refusal = self._acceptance_refusal(path, rel)
         if refusal is not None:
             return refusal
+        vcs = _vcs_refusal(path, rel, "write")
+        if vcs is not None:
+            return vcs
         phantom = phantom_root_manifest_reason(
             rel, self.project_root,
             getattr(self._memory, "_plan_declared_files", None))
@@ -1206,6 +1279,9 @@ class AgentTools:
         refusal = self._acceptance_refusal(path, rel)
         if refusal is not None:
             return refusal
+        vcs = _vcs_refusal(path, rel, "edit")
+        if vcs is not None:
+            return vcs
         # Creation is already blocked in _tool_write_file, so this covers
         # the other direction: a shim the project legitimately ships (or
         # one an earlier run left behind) is not the agent's to rewrite.

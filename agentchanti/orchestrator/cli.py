@@ -2231,6 +2231,14 @@ def _main_impl():
     # because it had turns left; had it not, nothing in the system could have
     # put the user's scene back. Taken before the first step, for the reason
     # `take_snapshot` runs before the project scan.
+    #
+    # Read from the bridge's owner rather than reused: `_mcp` was assigned
+    # only on the fresh-planning path, so every `--resume` / auto-resume
+    # died on this line with UnboundLocalError before running a single step
+    # (measured 2026-11-22). Both paths have called `attach_to` by now, so
+    # this is the bridge the run's steps will use — and not a second
+    # `ensure_started` call site, which `test_mcp_bridge` rightly forbids.
+    _mcp = _mcp_bridge.active_bridge()
     if _mcp is not None:
         from . import external_state as _ext
         _ext.warn_about_unprotected_servers(_mcp, getattr(_mcp, "_specs", {}))
