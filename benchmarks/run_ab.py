@@ -289,6 +289,49 @@ def _seed_workdir(workdir: Path, task: dict, config_text: str) -> None:
     (workdir / ".agentchanti.yaml").write_text(config_text, encoding="utf-8")
 
 
+# Suffix for a pipeline-seeded contract set aside while ground truth runs.
+_HIDDEN_SUFFIX = ".hidden-by-harness"
+
+
+def _hide_seeded_contracts(workdir: Path) -> list[tuple[Path, Path]]:
+    """Set aside every root file the PIPELINE seeded, for ground truth.
+
+    Ground truth is the external probes plus the agent's own tests. A
+    contract the pipeline wrote is neither, and root-level discovery
+    collects it anyway: `python -m unittest -v` imports
+    `test_acceptance_contract.py`, and vitest's default include matches
+    `acceptance.contract.test.mjs`. Measured 2026-12-28, snake-strict on
+    glm-5.3: all six probes passed and the row read FAIL, because the
+    seeded contract drove the snake straight for 4 s on a 20-wide grid at
+    0.12 s a tile and asserted it was still alive. The pipeline had
+    correctly refused to let that contract convict; the harness let it.
+
+    Decided by the seed header, never by name, so a test file the agent
+    happened to call the same thing is still judged.
+    """
+    from agentchanti.orchestrator.acceptance_seed import seed_state
+    hidden: list[tuple[Path, Path]] = []
+    for path in sorted(workdir.iterdir()):
+        if not path.is_file() or seed_state(str(path)) is None:
+            continue
+        aside = path.with_name(path.name + _HIDDEN_SUFFIX)
+        try:
+            path.rename(aside)
+        except OSError:
+            continue
+        hidden.append((path, aside))
+    return hidden
+
+
+def _restore_hidden(hidden: list[tuple[Path, Path]]) -> None:
+    for original, aside in hidden:
+        try:
+            aside.rename(original)
+        except OSError as exc:
+            print(f"  WARNING: could not restore {original.name}: {exc}",
+                  flush=True)
+
+
 def run_one(task: dict, agent_loop: bool, base_config: str,
             use_truststore: bool, keep_workdirs: bool,
             plan_mode: str | None = None,
@@ -377,20 +420,24 @@ def run_one(task: dict, agent_loop: bool, base_config: str,
     # mid-flight, two of them before they had written a single file.
     ground_truth = True
     check_outputs = []
-    for cmd in task["success_cmds"]:
-        try:
-            chk = subprocess.run(cmd, shell=True, cwd=workdir,
-                                 capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace",
-                                 stdin=subprocess.DEVNULL, timeout=120)
-            check_outputs.append(
-                f"$ {cmd}\n(exit {chk.returncode}) "
-                f"{(chk.stdout + chk.stderr)[-300:].strip()}")
-            if chk.returncode != 0:
+    hidden = _hide_seeded_contracts(workdir)
+    try:
+        for cmd in task["success_cmds"]:
+            try:
+                chk = subprocess.run(cmd, shell=True, cwd=workdir,
+                                     capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace",
+                                     stdin=subprocess.DEVNULL, timeout=120)
+                check_outputs.append(
+                    f"$ {cmd}\n(exit {chk.returncode}) "
+                    f"{(chk.stdout + chk.stderr)[-300:].strip()}")
+                if chk.returncode != 0:
+                    ground_truth = False
+            except subprocess.TimeoutExpired:
+                check_outputs.append(f"$ {cmd}\n(timed out after 120s)")
                 ground_truth = False
-        except subprocess.TimeoutExpired:
-            check_outputs.append(f"$ {cmd}\n(timed out after 120s)")
-            ground_truth = False
+    finally:
+        _restore_hidden(hidden)
 
     result = {
         "task": task["id"],
@@ -398,6 +445,7 @@ def run_one(task: dict, agent_loop: bool, base_config: str,
         "model": model_spec or "(config default)",
         "plan_mode": plan_mode or "(config default)",
         "ground_truth": ground_truth,
+        "seeded_hidden": [o.name for o, _a in hidden],
         "pipeline_claim": parse_pipeline_claim(log_text),
         "evidence": parse_evidence(log_text),
         "tokens": parse_total_tokens(log_text),

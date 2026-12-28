@@ -350,6 +350,25 @@ def _was_seeded(root: str, rel: str) -> bool:
         return False
 
 
+def _is_builtin(root: str, rel: str) -> bool:
+    """Is *rel* a contract shipped with agentchanti, installed unmodified?
+
+    A seeded file is model-written unless this says otherwise, and the
+    demotion below exists only because of who wrote it.
+    """
+    try:
+        from .acceptance_seed import is_builtin_contract
+        return is_builtin_contract(os.path.join(root, rel.replace("/", os.sep)))
+    except Exception:
+        return False
+
+
+# Carried in `run_pre_existing_tests`' failure detail so a caller can tell a
+# shipped contract's failure — which fails the run, as a failing
+# `acceptance_cmds` does — from a user suite's, which keeps its old rule.
+BUILTIN_CONTRACT_FAILED_MARKER = "the built-in contract shipped with agentchanti FAILED"
+
+
 def seeded_contract_was_the_only_witness(root: str,
                                          snapshot: dict[str, str],
                                          acceptance_cmds: Iterable[str] = (),
@@ -381,7 +400,10 @@ def seeded_contract_was_the_only_witness(root: str,
     survivors = surviving_pre_existing_tests(root, snapshot or {})
     if not survivors:
         return None
-    if not all(_was_seeded(root, rel) for rel in survivors):
+    if not all(_was_seeded(root, rel) and not _is_builtin(root, rel)
+               for rel in survivors):
+        # A user suite, or a shipped contract: neither is the model
+        # grading the model, so the ordinary failure stands.
         return None
     return ", ".join(survivors)
 
@@ -541,6 +563,13 @@ def run_pre_existing_tests(executor, root: str,
         reason = inconclusive_failure_reason(out or "")
         if reason:
             inconclusive.append(f"{rel}: {reason}")
+        elif _is_builtin(root, rel):
+            # Shipped, unmodified, and written by people who ran it against
+            # real projects: nothing in it was authored by the model whose
+            # work it judges, so the demotion below — whose whole premise is
+            # model authorship — does not apply.
+            failures.append(
+                f"{rel}: {BUILTIN_CONTRACT_FAILED_MARKER} ({tail[:160]})")
         elif _was_seeded(root, rel):
             # A contract this pipeline generated is not the instrument
             # CLAUDE.md grants the power to fail a run — that is reserved

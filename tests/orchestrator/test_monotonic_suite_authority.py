@@ -23,7 +23,12 @@ from agentchanti.orchestrator.wave_snapshots import get_gate_ledger
 SUITE = "cd frontend && npm run test -- --run"
 BACKEND_GATE = ("node -e \"const v=require('./backend/services/"
                 "authValidation'); if(!v.validateSignupInput)process.exit(1)\"")
-FRONTEND_GATE = "cd frontend && npm run build"
+# An inline assertion inside the suite's scope. This used to be
+# `cd frontend && npm run build`, which asserted the defect fixed on
+# 2026-12-28: no test suite runs the production build, so a green one
+# cannot overrule a red build (see test_build_gate_not_overruled.py).
+FRONTEND_GATE = ("cd frontend && node -e \"const p=require('./package.json');"
+                 "if(!p.dependencies.react)process.exit(1)\"")
 
 VITEST_EMPTY = ("RUN  v4.1.11\n\nNo test files found, exiting with code 0\n"
                 "include: **/*.{test,spec}.?(c|m)[jt]s?(x)\n")
