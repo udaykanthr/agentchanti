@@ -6,6 +6,49 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+## 0.13.2 — 2026-12-28
+
+A bugfix release. A failing built-in contract was ignored, and a passing
+unit suite could hide a broken production build. Both have been seen to
+cost a verdict on real runs: once a near-empty project was reported as
+done, once a working app was reported as failed.
+
+### Fixed
+
+- **A failing built-in contract now fails the run.** The contracts that
+  ship with agentchanti (`agentchanti/contracts/*`) were treated as if a
+  model had written them during the run, because they carry the same
+  header. So when the built-in JavaScript contract correctly failed a
+  project with no source files and no build script, the verdict said it
+  "was written by a model in this run" and the run exited 0. A built-in
+  contract is now recognised by its exact content, and its failure fails
+  the run whatever `require_independent_evidence` says, as a failing
+  `acceptance_cmds` does. A contract the run edited, or one a model wrote,
+  keeps the old rule. The warning shown before the run now describes the
+  built-in contract correctly.
+
+- **The smoke test's style repair must keep the production build
+  passing.** A repair left a stray block in a stylesheet, passed its own
+  style check, and broke `vite build`. The build command that passed just
+  before the repair is now one of the checks the repair has to keep green.
+
+- **A passing test suite no longer overrules a failing build.** Test
+  runners such as vitest and jest do not build or minify, so a green suite
+  says nothing about the build. A failing build or compile step now always
+  rolls back to the last good snapshot. When the style repair was the
+  smoke test's only change, the run now stands on the rolled-back tree
+  instead of failing. Replayed on the run that found this: before, the run
+  failed and left the broken build on disk; after, it rolled back to a tree
+  that builds and passes every external check.
+
+### Benchmarks
+
+- **Ground truth no longer counts the pipeline's own contract.** Running
+  `python -m unittest` or vitest from the project root picked up the
+  contract the pipeline had written, so a game that passed all six external
+  probes was recorded as FAIL. `run_ab` now sets those files aside while
+  the ground-truth commands run, then puts them back.
+
 ## 0.13.1 — 2026-12-04
 
 A bugfix release. The main fix is a regression from 0.13.0: every resumed
