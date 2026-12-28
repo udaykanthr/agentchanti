@@ -498,6 +498,20 @@ in Go and Node too. And C source with no Makefile is a definite FAIL
 rather than undecidable, because the task states the project MUST build
 with a single `make`.
 
+`run_ab` **sets aside every root file carrying the seed header while
+ground truth runs**, then restores it. Ground truth is the external probes
+plus the agent's own tests, and root-level discovery collects the
+pipeline's contract anyway — `python -m unittest -v` imports
+`test_acceptance_contract.py`, vitest's default include matches
+`acceptance.contract.test.mjs`. Measured 2026-12-28, snake-strict on
+glm-5.3: all six probes passed and the row read FAIL on a seeded contract
+that drove the snake into a wall and asserted it was alive — one the
+pipeline itself had correctly refused to let convict. Decided by header,
+never name. With it set aside that row still FAILS, honestly: the agent's
+suite sits in `tests/` with no `__init__.py`, so the task's required root
+`python -m unittest` runs zero tests. Before this change, that check had
+only ever been measuring the seeded contract.
+
 `benchmarks/replay_fixed_plan.py` replays ONE captured plan through several
 code paths, because the plan a run draws dominates its cost: step execution
 varied 6 -> 13 calls between two rounds of the identical task, a +165%
@@ -684,11 +698,61 @@ That claim is strong enough to need earning, and it was not. Measured 2026-08-19
 
 Two conditions now gate the escape hatch, one for each half of the failure. **The suite must have run something**: `_EMPTY_SUITE_RE` reads the recorded output, because a green verdict is not self-describing — every runner exits 0 on an empty collection and `--passWithNoTests` is an explicit request for exactly that, so the exit code cannot distinguish "nothing was wrong" from "nothing was checked". `GateLedger` therefore keeps each gate's last output, not just its pass/fail. **And the suite must cover what it overrules**: `_suite_covers` compares working directories, the one thing both commands always state — a suite rooted at the repo covers everything, while a suite rooted in `frontend/` says nothing whatsoever about a gate that runs at the root against `backend/`. Returning `[]` remains the safe answer at every step, and the original Pac-Man case (a root `unittest discover` that ran 12 tests, versus an inline gate) is pinned by `tests/orchestrator/test_monotonic_suite_authority.py` to confirm the protection is not lost.
 
+### A Unit Suite Never Covers The Build (cli.py `_is_build_gate`)
+
+The suite-authority escape hatch above asks two questions of a green suite
+— did it run something, and could it have covered the gate — and both
+were yes for `npm test` against `npx vite build`, which is the wrong
+answer. vitest and jest transform modules on demand; they never bundle,
+minify CSS, or emit `dist/`. A green unit suite says nothing about
+whether the production build still succeeds.
+
+Measured 2026-12-28, react-todo on glm-5.3. The smoke test's style repair
+left an orphaned block after a closing brace in `src/index.css`;
+`vite build` died on the minifier (`Invalid token in pseudo element`),
+vitest stayed green, and this rule reported GATE CONFLICT with the advice
+"it asserts live behaviour on a freshly-constructed object" — over a
+wave-7 snapshot that built and passed all four external probes, the
+shipped contract and its own seven tests.
+
+A failing gate that runs a production build or a compiler (`npm run
+build`, `vite build`, `next build`, `tsc`, `cargo build`, `mvn package`,
+...) now makes `_green_suites_contradicting` return `[]`, so the ordinary
+rollback runs. One such gate among the red ones is enough, because a
+rollback is all-or-nothing. A pre-existing test used `cd frontend && npm
+run build` as its example of a gate a suite *should* overrule; it was
+asserting the defect, and now uses an inline check in the same directory.
+
 ### A Stage That Writes Source Is Gate-Checked Under Its Own Name (cli.py `_check_advisory_stage`)
 
 `_enforce_monotonic_gates` must run after every stage that can write source, and its docstring listed each wave, the bulk-test fix round and the smoke-test repair loop — not **wiring verification**, which applies an LLM fix to source files too. Measured 2026-09-13, a single-file pygame pinball run: gate 2.1 passed after wave 2; WiringVerification rewrote `pinball.py` so `PinballGame()` built a font before `pygame.init()`; nothing looked until the smoke test's re-check, which reported **"smoke-test fixes broke 1 previously-passing gate"** — the smoke test had fixed nothing — rolled back to the wave-2 snapshot, and failed the run. The rolled-back tree passed the gate, launched, and passed its independent contract 3/3; the ghost said `failed-but-clean`.
 
 Two defects, one fix. The regression was **misattributed**, because an unchecked stage's damage surfaces at whichever checkpoint runs next — so the smoke test also launched a tree that was about to be discarded. And the verdict was **wrong for an advisory stage**: wiring verification never fails a run when its fix fails, because the tree before it already passed every gate; discarding its edits returns to exactly that tree. `_check_advisory_stage` runs the ordinary monotonic check under the stage's own name, right after wiring and before the smoke test, and when it rolls back it **measures the tree it rolled back to**. Green → the run stands, with a warning naming the discarded stage. Still red — a GATE CONFLICT (which never rolls back) or a rollback that could not happen — fails exactly as before, so a red gate is never reported as success. Deliberately not applied to the smoke-test stage: a smoke fix exists because the app crashed at launch, so rolling it back restores a crashing app and failing is right. `api.py` has no snapshot machinery, so this is CLI-only.
+
+### A Style Repair Is Advisory Too (smoke_test.py `smoke_repairs_were_advisory`)
+
+The smoke stage was deliberately left out of `_check_advisory_stage`: a
+launch fix exists because the app crashed, so rolling it back restores a
+crashing app. That reasoning is about *why* the stage edited, and the
+smoke stage edits for two different reasons. The style-coupling repair
+runs only **after** the production build has passed, so rolling it back
+restores a tree that works.
+
+Same incident as above. With the build-gate rule fixed the run still
+failed, because the smoke stage failed unconditionally on any red gate.
+`run_smoke_verification` now records which kinds of repair it applied
+(`launch`, `build`, `style`), and the CLI routes the stage through
+`_check_advisory_stage` only when `style` is the **only** one — any launch
+or build fix, or a path that records nothing, keeps the old rule.
+Replayed on the real tree: before, GATE CONFLICT, run failed, broken build
+left on disk; after, rolled back to wave 7, run stands, tree builds.
+
+The repair is also held to the build in the first place.
+`_held_gates` keeps gates that **name** a stylesheet or the markup, and a
+build gate names neither, so the repair exited green on the style check
+alone. The build command that passed moments earlier is now added to
+`--keep-gates`: a fair exit condition, and the one a CSS edit is likeliest
+to break.
 
 ### Evidence Provenance (orchestrator/evidence.py)
 
@@ -785,6 +849,39 @@ The detectors above close one contract mistake each, and the next run found anot
 So when **every** surviving independent candidate is a contract this pipeline seeded and none passed, the flag warns and reports the run as NOT independently verified instead of failing it — in `cli.py` and `api.py` alike. Everything else keeps the failure: user `acceptance_cmds`, a user-authored surviving suite, no evidence at all, and a seeded contract the agent **modified** (it no longer survives the hash check, so tampering still fails the run).
 
 The seeding prompt was restored to the 0.7.0 prompt verbatim at the same time. It had grown from 7 rules / 2,132 chars to 11 rules / 4,143 chars — one rule per observed mistake — without improving the failure rate, and the first contract written after a Windows platform note walked the Win32 desktop. The detectors stay (they cost nothing unless they fire), and their guidance moved into the repair notes, sent only to a contract that actually made the mistake.
+
+### A Contract Shipped With The Tool Is Not One The Run Wrote (acceptance_seed.py `is_builtin_contract`)
+
+The demotion above — a seeded contract may establish evidence but never
+convict — rests entirely on **model authorship**. The built-in contracts
+(`agentchanti/contracts/*`) exist precisely because model-written ones were
+wrong, and nothing in them is authored by the model being judged. But they
+carry the same seed header, and the header was all `_was_seeded` read.
+
+Measured 2026-10-18, react-todo on glm-5.3: the run built essentially
+nothing — no `src/todoStore.js`, no `src/TodoApp.jsx`, no build or test
+script. The shipped JS contract **correctly failed it**, the verdict read
+"it was written by a model in this run, so it ... cannot convict", the
+only-witness rule excused it under `require_independent_evidence`, and
+the run exited 0.
+
+`is_builtin_contract` decides by **content**, not a header flag, so no file
+can claim it: the body must equal a shipped contract's bytes exactly. An
+edit, or a `verify_contract_runs` repair, makes it model-touched again.
+A failing shipped contract carries `BUILTIN_CONTRACT_FAILED_MARKER` and
+fails the CLI run **unconditionally**, the rule a failing `acceptance_cmds`
+follows, whatever `require_independent_evidence` says. This makes it
+stronger than a user's own pre-existing suite, which still convicts only
+under that flag — deliberately: the shipped contract is installed fresh
+for this task, so its failure is about this run. It gets no repair rounds.
+The pre-flight `_prompt_for_acceptance_cmds` takes `builtin=` and names it
+as what it is — independent of the model, but a floor that knows nothing
+about the task — instead of "a contract this pipeline writes itself".
+
+Verified end to end with real `node`: on an empty project the contract
+fails with the incident's exact tail (`} |  | Node.js v22.18.0`) and is
+now a conviction; on a correct artifact it passes. api.py does not seed
+contracts yet, so only the shared only-witness rule reaches it.
 
 ### Asking For Evidence Before Spending The Run (cli.py `_prompt_for_acceptance_cmds`)
 

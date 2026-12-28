@@ -784,7 +784,9 @@ def _run_js_build_verification(memory, executor, coder, display,
         _logger.info("[SmokeTest] JS build passed")
         return _verify_style_coupling(
             memory, executor, coder, display, task, language, cfg,
-            project_dir)
+            project_dir,
+            build_cmd=(build_cmd if project_dir == "."
+                       else f"npm --prefix {project_dir} run build"))
 
     _logger.warning("[SmokeTest] JS build FAILED:\n%s", (out or "")[-1500:])
 
@@ -793,6 +795,7 @@ def _run_js_build_verification(memory, executor, coder, display,
     )
     llm_client = getattr(coder, "llm_client", None)
     if agent_loop_enabled(cfg, llm_client):
+        _REPAIRS_APPLIED.add("build")
         tools = build_step_tools(executor, memory,
                                  project_root=project_dir if cwd else ".")
         recovered, info = run_recovery_loop(
@@ -816,6 +819,27 @@ def _run_js_build_verification(memory, executor, coder, display,
 _STYLE_FILE_RE = re.compile(r"[\w./\\-]+\.(?:css|scss|sass|less|styl)\b",
                             re.IGNORECASE)
 HELD_GATES_PATH = os.path.join(".agentchanti", "style_fix_gates.json")
+
+# Which kinds of repair the last `run_smoke_verification` applied. The
+# caller's monotonic check needs it, because the right answer to "this
+# stage left a gate red" depends on WHY the stage edited anything.
+#
+# A launch or build fix exists because the app was broken, so rolling it
+# back restores a broken app and failing is right. A style repair is
+# advisory — the build had already PASSED before it ran — so rolling it
+# back restores a tree that works. Measured 2026-12-28, react-todo on
+# glm-5.3: the style repair left an orphaned `}` in index.css, `vite build`
+# broke, the stage was treated as a launch fix and the run failed, while
+# the wave-7 tree before it passed all four probes, the shipped contract
+# and its own 7 tests.
+_REPAIRS_APPLIED: set[str] = set()
+
+
+def smoke_repairs_were_advisory() -> bool:
+    """True only when the style repair is the ONLY thing the last smoke
+    run edited. Anything else — a launch fix, a build recovery, or a path
+    that records nothing — keeps the conservative answer."""
+    return _REPAIRS_APPLIED == {"style"}
 
 
 def _held_gates(executor, drift) -> list[dict]:
@@ -870,7 +894,8 @@ def _write_held_gates(held: list[dict]) -> str | None:
 
 
 def _verify_style_coupling(memory, executor, coder, display, task,
-                           language, cfg, project_dir: str
+                           language, cfg, project_dir: str,
+                           build_cmd: str | None = None
                            ) -> tuple[bool, str]:
     """Do the classes the markup renders exist in the stylesheet?
 
@@ -918,9 +943,19 @@ def _verify_style_coupling(memory, executor, coder, display, task,
     # will reject one stage later (see `_held_gates`).
     gate = (f"python -m agentchanti.orchestrator.style_coupling "
             f"{project_dir or '.'}")
-    held_path = _write_held_gates(_held_gates(executor, drift))
+    held = _held_gates(executor, drift)
+    if build_cmd:
+        # The production build passed moments ago, which makes it a fair
+        # exit condition — and the one a CSS edit is likeliest to break.
+        # `_held_gates` keeps only gates that NAME a stylesheet or the
+        # markup, and a build gate names neither. Measured 2026-12-28: the
+        # repair left an orphaned `}` in index.css, exited green on the
+        # style check alone, and `vite build` died on the minifier.
+        held.append({"cmd": build_cmd, "step": "smoke-test build"})
+    held_path = _write_held_gates(held)
     if held_path:
         gate += f" --keep-gates {held_path}"
+    _REPAIRS_APPLIED.add("style")
     tools = build_step_tools(executor, memory, project_root=".")
     recovered, info = run_recovery_loop(
         llm_client, tools,
@@ -956,6 +991,7 @@ def run_smoke_verification(
     max_fix_attempts: int = _MAX_FIX_ATTEMPTS,
 ) -> tuple[bool, str]:
     """Launch the app entry point and fix launch crashes. Returns (ok, error)."""
+    _REPAIRS_APPLIED.clear()
     if cfg is not None and not getattr(cfg, "SMOKE_TEST_ENABLED", True):
         return True, ""
     if language in ("javascript", "typescript"):
@@ -1046,6 +1082,7 @@ def run_smoke_verification(
                 "contains the failing call named in the error message."
             )
         prev_out = out
+        _REPAIRS_APPLIED.add("launch")
         fixed = _attempt_fix(out, cmd, memory, executor, coder, entry,
                              stuck_note=stuck_note)
         if not fixed:

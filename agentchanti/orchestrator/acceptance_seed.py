@@ -1207,6 +1207,41 @@ BUILTIN_C_CONTRACT = os.path.join(
 # absent manifest and the signal-shaped crash are identical.
 _C_LANGUAGES = frozenset({"c", "cpp", "c++", "cxx"})
 
+BUILTIN_CONTRACTS = (BUILTIN_JS_CONTRACT, BUILTIN_GO_CONTRACT,
+                     BUILTIN_RUST_CONTRACT, BUILTIN_JAVA_CONTRACT,
+                     BUILTIN_C_CONTRACT)
+
+
+def is_builtin_contract(path: str) -> bool:
+    """Is *path* a shipped contract, installed unmodified?
+
+    The built-in contracts carry the same seed header as a model-written
+    one, because the re-seed and tamper machinery needs it — and that
+    header is all `evidence._was_seeded` reads. So a contract written by
+    people who could run it was demoted by the rule written for contracts
+    a model drafted blind. Measured 2026-10-18, benchmark `react-todo` on
+    glm-5.3: the shipped JS contract correctly failed a project with no
+    `src/`, no build script and no test script, and the run exited 0 under
+    "it was written by a model in this run ... cannot convict".
+
+    Decided by content rather than by a flag in the header, so it cannot
+    be claimed by a file that is not one: the body must equal a shipped
+    contract's bytes exactly. A repair by `verify_contract_runs`, or any
+    edit, makes it model-touched again — which is the right answer.
+    """
+    state = seed_state(path)
+    if state is None:
+        return False
+    body = state[2]
+    for shipped in BUILTIN_CONTRACTS:
+        try:
+            with open(shipped, encoding="utf-8") as fh:
+                if fh.read() == body:
+                    return True
+        except OSError:
+            continue
+    return False
+
 
 def _seed_c_builtin(identity: str, path: str) -> str | None:
     """Install the shipped C/C++ contract. Returns the path, or None.

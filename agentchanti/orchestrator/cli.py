@@ -449,6 +449,24 @@ def _suite_covers(suite_cmd: str, gate_cmd: str) -> bool:
     return gate_scope == suite_scope or gate_scope.startswith(suite_scope + "/")
 
 
+# A gate that runs a production build or a compiler. No test runner covers
+# what one of these checks: vitest and jest transform modules on demand and
+# never minify CSS, bundle, or emit `dist/`, so a green unit suite says
+# nothing about whether the build still succeeds.
+_BUILD_GATE_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s+(?:--\S+\s+\S+\s+)?(?:run\s+)?build\b"
+    r"|\b(?:vite|next|nuxt|astro|remix|ng)\s+build\b"
+    r"|\b(?:npx\s+)?(?:tsc|webpack|rollup|esbuild|parcel)\b"
+    r"|\b(?:cargo|go|dotnet|swift)\s+build\b"
+    r"|\bmvn\b[^&|;]*\b(?:compile|package)\b"
+    r"|\bgradlew?\b[^&|;]*\b(?:build|assemble)\b",
+    re.IGNORECASE)
+
+
+def _is_build_gate(cmd: str) -> bool:
+    return bool(_BUILD_GATE_RE.search(cmd or ""))
+
+
 def _green_suites_contradicting(regressions) -> list[tuple[str, str]]:
     """Green suite gates that a rollback would sacrifice, else ``[]``.
 
@@ -483,6 +501,19 @@ def _green_suites_contradicting(regressions) -> list[tuple[str, str]]:
 
     failed = {cmd for cmd, _label, _out in regressions}
     if any(is_suite_gate(cmd) for cmd in failed):
+        return []
+    # A red BUILD is never contradicted by a green suite, because no suite
+    # runs the build. Measured 2026-12-28, react-todo on glm-5.3: a style
+    # repair broke `vite build` (an orphaned `}` the CSS minifier rejects),
+    # `vitest` stayed green, and this rule kept the broken tree with the
+    # advice "it asserts live behaviour on a freshly-constructed object" —
+    # over a wave-7 snapshot that built and passed every external probe.
+    builds = sorted(c for c in failed if _is_build_gate(c))
+    if builds:
+        log.warning(
+            "[Monotonic] %d failing gate(s) run a production build, which "
+            "no test suite exercises — a green suite cannot overrule them: "
+            "%s", len(builds), "; ".join(builds))
         return []
 
     ledger = get_gate_ledger()
@@ -709,7 +740,8 @@ def _check_advisory_stage(snapshots, executor, stage: str,
     return True
 
 
-def _prompt_for_acceptance_cmds(cfg, auto: bool) -> list:
+def _prompt_for_acceptance_cmds(cfg, auto: bool,
+                                builtin: str | None = None) -> list:
     """Ask for an instrument the model cannot write, before the work starts.
 
     `require_independent_evidence` is satisfiable three ways, and they are
@@ -726,8 +758,27 @@ def _prompt_for_acceptance_cmds(cfg, auto: bool) -> list:
     — the alternative is finding out on the last line, which is exactly the
     failure mode the unsatisfiable-evidence pre-flight above exists to stop.
 
+    *builtin* names the contract when it is one SHIPPED with agentchanti
+    rather than drafted by a model. Everything above about model output is
+    then false, and saying it anyway is the mislabel `is_builtin_contract`
+    exists to stop — measured 2026-12-28, the warning called the shipped
+    JS contract "a contract this pipeline writes itself". The question is
+    still worth asking, for a different reason: a shipped contract knows
+    nothing about the task, only that the project builds and runs.
+
     Returns the commands supplied (also written into *cfg*), or ``[]``.
     """
+    if builtin:
+        what = (f"the built-in contract shipped with agentchanti ({builtin}),"
+                f" which checks that the project builds and runs and nothing"
+                f" about the task itself")
+        why = ("It is independent of the model, but it is a floor, not a "
+               "check of what was asked for.")
+    else:
+        what = "a contract this pipeline writes itself"
+        why = ("A seeded contract is written before the code exists and "
+               "judged only statically, so it is the weakest evidence this "
+               "flag accepts.")
     advice = (
         "Add `acceptance_cmds:` to .agentchanti.yaml — a command the agent "
         "can neither write nor edit, such as `python acceptance_check.py` "
@@ -736,16 +787,14 @@ def _prompt_for_acceptance_cmds(cfg, auto: bool) -> list:
     if auto:
         log.warning(
             "[Evidence] require_independent_evidence is set, but the only "
-            "thing that can satisfy it here is a contract this pipeline "
-            "writes itself: no `acceptance_cmds` are configured and no "
-            "pre-existing test file predates the run. A seeded contract is "
-            "written before the code exists and judged only statically, so "
-            "it is the weakest evidence this flag accepts. %s", advice)
+            "thing that can satisfy it here is %s: no `acceptance_cmds` are "
+            "configured and no pre-existing test file predates the run. "
+            "%s %s", what, why, advice)
         return []
 
     log.warning(
-        "[Evidence] Nothing outside this run can verify it yet — the only "
-        "available evidence is a contract the pipeline writes itself.")
+        "[Evidence] Nothing that checks the task can verify this run yet — "
+        "the only available evidence is %s.", what)
     try:
         print()
         print("  This run has no independent acceptance check.")
@@ -2391,7 +2440,12 @@ def _main_impl():
             # answer is still cheap — the alternative is learning on the
             # last line that the whole run rested on an instrument nobody
             # outside it wrote.
-            _asked = _prompt_for_acceptance_cmds(cfg, auto=args.auto)
+            from .evidence import _is_builtin as _builtin_file
+            _shipped = [rel for rel in (_pre_existing_tests or {})
+                        if _builtin_file(os.getcwd(), rel)]
+            _asked = _prompt_for_acceptance_cmds(
+                cfg, auto=args.auto,
+                builtin=", ".join(sorted(_shipped)) or None)
             if _asked:
                 _acc_instruments = _acc_files(_asked, os.getcwd())
                 if _acc_instruments:
@@ -2929,12 +2983,26 @@ def _main_impl():
                     search_agent=search_agent,
                 )
 
-            if not _enforce_monotonic_gates(
+            # Rolling a smoke-test LAUNCH or BUILD fix back restores a
+            # broken app, so a red gate after one fails the run. A style
+            # repair is different: the build had already passed before it
+            # ran, so rolling it back restores a tree that works — the
+            # `_check_advisory_stage` case. Measured 2026-12-28 (react-todo,
+            # glm-5.3): the style repair broke the build and the run failed
+            # over a wave-7 tree that passed every probe.
+            from .smoke_test import smoke_repairs_were_advisory
+            if smoke_repairs_were_advisory():
+                _smoke_ok = _check_advisory_stage(
+                    snapshots, executor, "smoke-test style repair",
+                    display=display)
+            else:
+                _smoke_ok = _enforce_monotonic_gates(
                     snapshots, executor, "smoke-test fixes",
-                    repair=_repair_tests_after_smoke, display=display):
+                    repair=_repair_tests_after_smoke, display=display)
+            if not _smoke_ok:
                 pipeline_success = False
                 log.warning(
-                    "[SmokeTest] The launch fix left a previously-passing "
+                    "[SmokeTest] The smoke-test fix left a previously-passing "
                     "gate red — reporting failure rather than shipping it.")
 
     # ── 14. Populate step reports from display state ──
@@ -3095,6 +3163,17 @@ def _main_impl():
                  {True: "PASSED", False: "FAILED"}.get(_surv_passed,
                                                        "could not be run"),
                  _surv_detail)
+        # A shipped contract that FAILED convicts, unconditionally — the
+        # rule a failing `acceptance_cmds` already follows, and for the same
+        # reason: the model neither wrote it nor could edit it and keep it.
+        # Measured 2026-10-18 (react-todo, glm-5.3): it correctly failed a
+        # project with no src/ and no build script, and the run exited 0.
+        from .evidence import BUILTIN_CONTRACT_FAILED_MARKER as _BUILTIN_FAIL
+        if (pipeline_success and _surv_passed is False
+                and _BUILTIN_FAIL in (_surv_detail or "")):
+            log.error("Pipeline failed: %s — %s", _BUILTIN_FAIL,
+                      _surv_detail[:300])
+            pipeline_success = False
 
     _evidence = _classify_evidence(
         os.getcwd(), _pre_existing_tests,
