@@ -512,6 +512,14 @@ suite sits in `tests/` with no `__init__.py`, so the task's required root
 `python -m unittest` runs zero tests. Before this change, that check had
 only ever been measuring the seeded contract.
 
+`benchmarks/probes/django_password_reset.py` judges the forgot-password
+flow of `django-webapp`. Measured 2026-12-29: a site returning a 500 for
+every registered address passed all four older checks, which only open `/`
+and `/dashboard/`. It finds the page from the site's routes and login links,
+submits a REGISTERED user, and opens the emailed link, in a test database.
+Accepting the form and sending nothing passes, since the task asks for the
+screen and not for delivery.
+
 `benchmarks/replay_fixed_plan.py` replays ONE captured plan through several
 code paths, because the plan a run draws dominates its cost: step execution
 varied 6 -> 13 calls between two rounds of the identical task, a +165%
@@ -1153,6 +1161,17 @@ correctly absent.
 
 Guards decide what is allowed to happen. This decides what can be undone.
 
+**It lives outside the project** (`project_data_dir`,
+`~/.agentchanti/projects/<name>-<sha1 of the real path>/`). Measured
+2026-12-29: `npm create vite@latest . --overwrite` empties the folder it is
+given and keeps only `.git`, so one command removed the user's files and
+the snapshot of them. The old location is still read, newest timestamp
+wins, and it is the fallback, with a WARNING, when the home directory
+cannot be written. The newest 10 are kept, pruned only after a new one
+succeeds. An MCP capture is **mirrored** rather than redirected
+(`external_state._outside_copy`): the declared command runs in the server's
+process, and one confined to the project could write nowhere else.
+
 ### Four More Ways A Gate Cannot Be Satisfied (gate_integrity.py, plan_step.py)
 
 `unrunnable_gate_reason` already refuses a gate whose *shell* cannot run
@@ -1694,8 +1713,7 @@ own bounds at the one moment refusing is least acceptable. The detail then
 **names** them, since "3 files had changed" sends a reader looking while
 naming them answers the question.
 
-The copy lives in `.agentchanti/pre-restore/`, deliberately not under
-`SNAPSHOT_ROOT`: `latest_snapshot` sorts that directory's names and
+The copy lives in `pre-restore/`, deliberately not under `snapshots/`: `latest_snapshot` sorts that directory's names and
 `pre-restore...` sorts after any digit-led timestamp, so keeping it there
 would make a second `--restore` undo the undo instead of repeating it.
 

@@ -96,6 +96,21 @@ def _dj(args: str) -> str:
     )
 
 
+def _django_probe(name: str) -> str:
+    """A `django-webapp` probe script, by absolute path out of the repo.
+
+    Same interpreter choice as `_dj`, and never seeded into the workdir for
+    the reason `_probe` records.
+    """
+    probe = Path(__file__).resolve().parent / "probes" / name
+    return (
+        "cd spacious_site && "
+        "(if exist venv\\Scripts\\python.exe "
+        f'(venv\\Scripts\\python.exe "{probe}") '
+        f'else (python "{probe}"))'
+    )
+
+
 PACMAN_STRICT = """\
 Build a Pac-Man clone in Python with Pygame.
 
@@ -386,6 +401,10 @@ TASKS = [
                 "from django.test import Client; import sys; "
                 "r = Client().get('/dashboard/'); "
                 'sys.exit(0 if r.status_code in (301, 302) else 1)"'),
+            # The task asks for a forgot-password screen and nothing
+            # above opens it: a site whose reset form returned a 500 for
+            # every registered address passed all four (2026-12-29).
+            _django_probe("django_password_reset.py"),
         ],
         "language": "python",
     },

@@ -202,7 +202,8 @@ writes no files for it to compare.
 ```
 
 `{path}` is substituted with a run-scoped file under
-`.agentchanti/external/<server>/`. **Both halves are required** — a
+`.agentchanti/external/<server>/`, and the result is copied to your home
+directory so that emptying the project cannot lose it. **Both halves are required** — a
 capture with no restore is a file nobody can use, and either alone *looks*
 like an undo, which is worse than plainly having none.
 
@@ -337,8 +338,8 @@ leave the application in exactly the state you wanted, so rolling back on
 failure would destroy the work you asked for. Recovery is always explicit.
 
 Files whose contents changed after the snapshot was taken are copied to
-`.agentchanti/pre-restore/` before being overwritten, and named in the
-output — an undo should not itself destroy work.
+`~/.agentchanti/projects/<name>-<id>/pre-restore/` before being
+overwritten, and named in the output — an undo should not itself destroy work.
 
 ---
 

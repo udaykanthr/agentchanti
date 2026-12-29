@@ -461,6 +461,14 @@ def run_one(task: dict, agent_loop: bool, base_config: str,
         "stderr_tail": stderr_tail,
     }
     if not keep_workdirs:
+        # The run's undo copies live under the user's home, not in the
+        # workdir, so they need removing too. Resolved before the workdir
+        # goes, because the directory is keyed by its real path.
+        try:
+            from agentchanti.snapshot import project_data_dir
+            shutil.rmtree(project_data_dir(str(workdir)), ignore_errors=True)
+        except ImportError:  # an install older than the home store
+            pass
         shutil.rmtree(workdir, ignore_errors=True)
         result["workdir"] = "(removed)"
     return result
