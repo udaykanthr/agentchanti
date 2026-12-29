@@ -842,6 +842,36 @@ because with no contract there was nothing independent left to verify it.
 An unusable *response* is not a contract that was judged and refused, which
 is the reasoning the repair path directly above already carries.
 
+### A Django Contract Refused For Its Import Line (acceptance_seed.py `_unusable_reason`, `_with_django_setup`)
+
+`_looks_like_a_suite` required the literal text `import unittest`.
+Measured 2026-12-29, django-webapp: both seeding replies were refused,
+nothing independent was left, and a working site exited 1. The log gave no
+reason, so it took three fresh samples of the same prompt to find it: two
+of the three opened `from django.test import TestCase` and were refused,
+and all three were sound. The check now reads the syntax tree (a class
+with a test method, and either a unittest import or a `*TestCase` base),
+logs why it refuses, and puts that reason in the retry prompt.
+
+**Accepting them was only half.** None of the three could run:
+`python -m unittest` loads no settings and creates no test database, which
+is what `manage.py test` adds. `_with_django_setup` prepends that setup,
+finding `manage.py` up to two folders down and reading the settings module
+from it. It is ours rather than the model's because the model writes
+before the project exists and cannot know that name. It uses a test
+database, never the project's own. With no `manage.py` yet it raises
+`ModuleNotFoundError`, so the per-wave check defers as for any unbuilt
+project; a missing template, URL name or table defers too, because
+Django's test client re-raises what a view raises and those would
+otherwise read as the contract crashing. All three samples pass against
+the finished site from that run.
+
+At the end of the run those errors are reported as a likely defect in the
+**project**. The first live run after the fix earned that: 8 of 9 tests
+passed and the ninth hit `NoReverseMatch: 'password_reset_confirm'`, a
+reset email linking to a route nobody wrote, so the page returned a 500
+for any registered address. Every gate and external probe had passed.
+
 ### A Contract The Run Wrote Cannot Fail The Run (evidence.py `seeded_contract_was_the_only_witness`)
 
 The detectors above close one contract mistake each, and the next run found another. Measured 2026-09-13..15 on one prompt: four consecutive runs exited 1 over working games, each on a different mistake — README wording, `parents[1]` from the project root, a Win32 window lookup that could never match a venv child process, and the exact text `>=2.5`/`<3.0` in requirements.txt (the plan wrote `pygame~=2.6`, which satisfies it). Every one was verified by hand: the code was right. The failing mechanism was unchanged since 0.7.0; what made it fire was that `require_independent_evidence` turns "nothing independent verified this" into exit 1, and a seeded contract that did not pass was the only candidate — the model grading the model, which the demotion rule already refuses to let convict the code.
@@ -1225,6 +1255,32 @@ tokens — and all four components were correct. The gap is instructive:
 which is why its tests passed, and **nothing covered a findstr the planner
 wrote itself**. A translation is not a guard; the guard has to sit where
 the command arrives.
+
+### A Red Gate Nobody Was Shown (agent_loop.py `_gate_feedback`)
+
+The early gate runs the step's `verify:` after every turn that changed
+something. A pass ended the loop; a failure was **dropped**. Measured
+2026-12-29, react-todo: 29,256 characters of vitest failure, a next prompt
+~140 tokens longer, and 8 turns spent editing without the cause or
+re-running a command the harness had just run. The verdict is now appended
+as a user message, capped at 1,500 characters. An identical repeat is one
+line, declared files still unwritten are named first (a step mid-way
+through its files is expected to be red), and nothing is sent when the
+model ran that same command last, since it already has the output.
+
+The cap was useless until `run_command` changed too: `_truncate` kept the
+first 8,000 characters, and a traceback names its exception on the last
+line. `_truncate_output` keeps both ends, as `truncate_middle` does.
+
+**Recovery is held to the declared targets.** `run_agent_loop` declines an
+early exit while a `required_files` entry is missing, and
+`run_recovery_loop` never passed the set. Measured the same day,
+django-webapp: the main loop ran out of turns with five templates
+unwritten, recovery fixed the gate, exited `verified-early`, and three
+password-reset pages silently fell back to Django admin's. The missing
+files are also named in the recovery context, recomputed per attempt. The
+bound is unchanged: this only declines the EARLY exit, so a done claim on
+a green gate still passes and the ghost reports what is missing.
 
 ### A Turn Cut At The Output Cap Is Not A Done Claim (agent_loop.py)
 

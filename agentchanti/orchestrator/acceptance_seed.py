@@ -1027,8 +1027,13 @@ def _substantive_count(src: str) -> int:
         return 0
 
 
-def _generate(llm_client, task: str, extra: str = "") -> str | None:
-    """One generation round: prompt, extract the fence, sanity-check it."""
+def _generate(llm_client, task: str, extra: str = "",
+              rejected: list[str] | None = None) -> str | None:
+    """One generation round: prompt, extract the fence, sanity-check it.
+
+    Why a reply was unusable is appended to *rejected*, so the caller can
+    ask again with the reason instead of repeating a blind question.
+    """
     prompt = _PROMPT.format(task=task.strip())
     if extra:
         prompt += "\n\n" + extra
@@ -1039,24 +1044,130 @@ def _generate(llm_client, task: str, extra: str = "") -> str | None:
         return None
     match = _FENCE_RE.search(raw or "")
     src = (match.group(1) if match else (raw or "")).strip()
-    if not _looks_like_a_suite(src):
+    reason = _unusable_reason(src)
+    if reason:
         log.warning("[AcceptanceSeed] response was not a usable test module "
-                    "— no independent check seeded")
+                    "(%s) — no independent check seeded", reason)
+        log.debug("[AcceptanceSeed] rejected response starts: %s", src[:500])
+        if rejected is not None:
+            rejected.append(reason)
         return None
-    return src
+    return _with_django_setup(src)
+
+
+def _unusable_reason(src: str) -> str | None:
+    """Why this is not a test module `python -m unittest` collects, or None.
+
+    Read from the syntax tree, because the old test was the literal text
+    `import unittest`. Measured 2026-12-29 on benchmark task
+    `django-webapp`: two of three sampled contracts were sound suites
+    opening `from django.test import TestCase`, and both were refused.
+    That left a run which built a working site with nothing independent to
+    verify it, and it exited 1. The reason was never logged either.
+    """
+    import ast
+
+    if not src:
+        return "the reply was empty"
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError) as exc:
+        return f"it is not valid Python: {exc}"
+    classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    if not any(isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and m.name.startswith("test")
+               for cls in classes for m in cls.body):
+        return "no class in it defines a test method"
+    # A base may be a local mixin or an alias, so importing unittest is
+    # still enough on its own.
+    if any(isinstance(n, ast.Import)
+           and any(a.name.split(".")[0] == "unittest" for a in n.names)
+           or isinstance(n, ast.ImportFrom)
+           and (n.module or "").split(".")[0] == "unittest"
+           for n in ast.walk(tree)):
+        return None
+    if any(ast.unparse(base).endswith("TestCase")
+           for cls in classes for base in cls.bases):
+        return None
+    return "no class in it is a TestCase, so unittest would collect nothing"
 
 
 def _looks_like_a_suite(src: str) -> bool:
     """Cheap sanity gate — it must at least be a runnable test module."""
-    if not src or "import unittest" not in src:
-        return False
-    if "class " not in src or "def test" not in src:
-        return False
-    try:
-        compile(src, "<seed>", "exec")
-    except (SyntaxError, ValueError):
-        return False
-    return True
+    return _unusable_reason(src) is None
+
+
+# `django.test` needs settings configured before it is used and a test
+# database before the first query. `manage.py test` does both and
+# `python -m unittest` does neither, so every Django contract died on
+# collection however well it was written. The model cannot supply this: it
+# writes before the project exists and does not know the settings module.
+_DJANGO_SETUP = '''\
+# agentchanti: Django test setup, the part `manage.py test` normally does.
+def _agentchanti_django_setup():
+    import os
+    import re
+    import sys
+    from pathlib import Path
+
+    here = Path(__file__).resolve().parent
+    found = [p for pattern in ("manage.py", "*/manage.py", "*/*/manage.py")
+             for p in sorted(here.glob(pattern))]
+    if not found:
+        raise ModuleNotFoundError("No module named 'manage': the Django "
+                                  "project does not exist yet")
+    text = found[0].read_text(encoding="utf-8")
+    module = re.search(
+        r"DJANGO_SETTINGS_MODULE['\\"]\\s*,\\s*['\\"]([\\w.]+)", text)
+    if module is None:
+        raise ModuleNotFoundError("No module named by "
+                                  "DJANGO_SETTINGS_MODULE in manage.py")
+    sys.path.insert(0, str(found[0].parent))
+    os.environ["DJANGO_SETTINGS_MODULE"] = module.group(1)
+    import django
+    django.setup()
+
+
+_agentchanti_django_setup()
+
+
+def setUpModule():
+    global _agentchanti_runner, _agentchanti_databases
+    from django.test.runner import DiscoverRunner
+    _agentchanti_runner = DiscoverRunner(verbosity=0, interactive=False)
+    _agentchanti_runner.setup_test_environment()
+    _agentchanti_databases = _agentchanti_runner.setup_databases()
+
+
+def tearDownModule():
+    _agentchanti_runner.teardown_databases(_agentchanti_databases)
+    _agentchanti_runner.teardown_test_environment()
+
+
+'''
+
+_DJANGO_TEST_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+django\.test\b|import\s+django\.test\b"
+    r"|from\s+django\s+import\s+.*\btest\b)", re.M)
+
+
+def _with_django_setup(src: str) -> str:
+    """Prepend the Django setup to a contract that needs it.
+
+    A contract doing any of this itself is left alone, which includes a
+    repair that kept the block it was shown.
+    """
+    if not _DJANGO_TEST_IMPORT_RE.search(src) or re.search(
+            r"django\.setup\(|settings\.configure\(|DJANGO_SETTINGS_MODULE"
+            r"|def setUpModule", src):
+        return src
+    import ast
+    # `from __future__` has to stay the first statement.
+    at = max((n.end_lineno or 0 for n in ast.parse(src).body
+              if isinstance(n, ast.ImportFrom) and n.module == "__future__"),
+             default=0)
+    lines = src.splitlines()
+    return "\n".join(lines[:at] + _DJANGO_SETUP.splitlines() + lines[at:])
 
 
 def existing_test_files(root: str) -> list[str]:
@@ -1710,8 +1821,12 @@ def seed_acceptance_tests(task: str, root: str, llm_client,
     # This is the one generation the whole verdict rests on — every other
     # rejection here retries, and this one, alone, did not.
     src = None
+    _why: list[str] = []
     for _attempt in range(1, _REPAIR_ATTEMPTS + 1):
-        src = _generate(llm_client, task)
+        src = _generate(llm_client, task, rejected=_why, extra=(
+            f"YOUR PREVIOUS REPLY COULD NOT BE USED: {_why[-1]}. Reply with "
+            f"one complete Python file containing a TestCase class."
+            if _why else ""))
         if src is not None:
             break
         if _attempt < _REPAIR_ATTEMPTS:
@@ -2024,6 +2139,15 @@ _MODULE_MISSING_RE = re.compile(r"ModuleNotFoundError|No module named")
 _MISSING_NAME_RE = re.compile(r"cannot import name ['\"](\w+)['\"]")
 
 
+# The Django test client re-raises what a view raises, so a site whose
+# templates or migrations a later step writes reports ERRORs, which would
+# otherwise read as the contract crashing and be "repaired". Each of these
+# names something the project lacks, not a defect in the contract.
+_DJANGO_UNFINISHED_RE = re.compile(
+    r"\b(?:TemplateDoesNotExist|TemplateSyntaxError|NoReverseMatch"
+    r"|ImproperlyConfigured|no such table)\b")
+
+
 def _not_ready_reason(output: str, declared_exports=None):
     """Short reason the contract could not reach the project yet, or None.
 
@@ -2058,6 +2182,9 @@ def _not_ready_reason(output: str, declared_exports=None):
         return None                      # the plan never promised this name
     if "ImportError" in out:
         return "ImportError"
+    found = _DJANGO_UNFINISHED_RE.search(out)
+    if found:
+        return found.group(0)
     found = _NOT_BUILT_RE.search(out)
     return "a project source file does not exist yet" if found else None
 
@@ -2300,6 +2427,16 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
             log.debug("[AcceptanceSeed] contract cannot reach the project "
                       "yet (%s) — deferring the runnability check",
                       _not_ready_reason(out, declared_exports))
+            return None
+        if _DJANGO_UNFINISHED_RE.search(out or ""):
+            # It did reach the project. Measured 2026-12-29: 8 of 9 tests
+            # passed and the ninth found a password-reset email linking to
+            # a route nobody wrote. Not repaired: the contract was right.
+            log.warning("[AcceptanceSeed] the contract ran and the project "
+                        "raised an error of its own — likely a defect in "
+                        "the project, not in the contract:\n%s",
+                        "\n".join((out or "").strip().splitlines()[-10:]))
+            _JUDGED.add(path)
             return None
         # There is no later wave to defer to. Measured 2026-09-12: the
         # contract became importable only during the post-wave phases, so

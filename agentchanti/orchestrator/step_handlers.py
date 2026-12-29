@@ -2596,7 +2596,9 @@ def _handle_cmd_step(step_text: str, executor: Executor,
             max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
             verify_cmd=reverifiable_cmd(cmd),
             escalation_client=getattr(llm_client, "escalation_client",
-                                      None))
+                                      None),
+            required_files=set(getattr(plan_step, "target_files", None)
+                               or ()))
         if recovered:
             log.info(f"Step {step_idx+1}: Agent loop recovered failed "
                      f"command: {info[:200]}")

@@ -3116,7 +3116,9 @@ def _run_diagnosis_loop(step_idx: int, step_text: str, error_info: str, *,
                 display=display, step_idx=step_idx, language=language,
                 max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
                 verify_cmd=_rec_verify,
-                escalation_client=getattr(coder, "escalation_client", None))
+                escalation_client=getattr(coder, "escalation_client", None),
+                required_files=set(
+                    getattr(plan_step, "target_files", None) or ()))
         except Exception as rec_exc:
             # This function promises that a crash during diagnosis fails the
             # STEP, not the run — but the recovery call sat outside the

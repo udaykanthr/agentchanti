@@ -6,6 +6,25 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+### Fixed
+
+- **Recovery no longer finishes a step whose planned files are missing.**
+  The first attempt at a step keeps going while a file the plan declared
+  has not been written; the recovery attempt did not check. A Django run
+  was marked complete with five password-reset templates never created.
+- **Django acceptance contracts are accepted, and can run.** A generated
+  contract was refused unless it contained the text `import unittest`,
+  which a suite built on `django.test.TestCase` does not need. Accepted
+  ones could not run either, because `python -m unittest` loads no Django
+  settings and creates no test database. Both are handled now. A refused
+  reply also logs its reason, and the retry is told what was wrong.
+- **The model is shown why the automatic check failed.** After each edit
+  agentchanti runs the step's check, but a failure was not passed on, so
+  the next turn was spent editing blind or re-running it.
+- **Long command output keeps its end.** Output over 8,000 characters was
+  cut to its start, which dropped the traceback's last line and the test
+  tally. Both ends are kept now.
+
 ## 0.13.2 — 2026-12-28
 
 A bugfix release. A failing built-in contract was ignored, and a passing
