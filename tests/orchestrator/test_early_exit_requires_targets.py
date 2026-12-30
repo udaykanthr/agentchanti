@@ -118,8 +118,8 @@ class WiringTest(unittest.TestCase):
         from agentchanti.orchestrator import step_handlers
         src = inspect.getsource(step_handlers)
         self.assertEqual(
-            src.count("required_files=set("), 2,
-            "both the CODE and TEST loop call sites must pass targets")
+            src.count("required_files=set("), 3,
+            "the CODE and TEST loops and CMD recovery must pass targets")
 
     def test_run_agent_loop_accepts_the_parameter(self):
         import inspect
