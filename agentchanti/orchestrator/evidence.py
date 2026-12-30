@@ -106,6 +106,17 @@ class Evidence:
     # the same result as one that passed clean, and averaging them in a
     # benchmark hides exactly the variance worth measuring.
     repaired: int = 0
+    # Plan checks dropped as proven wrong (see workaround_files). The run
+    # may still succeed, but never without saying which ones.
+    set_aside: tuple = ()
+
+    @property
+    def set_aside_note(self) -> str:
+        if not self.set_aside:
+            return ""
+        return (f"{len(self.set_aside)} plan check(s) set aside, because they "
+                f"passed only with a file the plan never asked for: "
+                f"{'; '.join(self.set_aside)}.")
 
     @property
     def headline(self) -> str:
@@ -125,7 +136,8 @@ class Evidence:
             verdict += " but SHALLOW"
         if self.repaired:
             verdict += f" after {self.repaired} repair round(s)"
-        return f"Evidence: {verdict} ({self.kind}) — {self.detail}"
+        line = f"Evidence: {verdict} ({self.kind}) — {self.detail}"
+        return f"{line} — {self.set_aside_note}" if self.set_aside else line
 
 
 def _norm(path: str) -> str:

@@ -54,6 +54,8 @@ def _ledger(monkeypatch, snaps, red_after_rollback=False):
     """Red until the snapshot is rolled back; then as *red_after_rollback*."""
 
     class _Ledger:
+        full_suite = None
+
         def gates(self):
             return {GATE: "2.1"}
 

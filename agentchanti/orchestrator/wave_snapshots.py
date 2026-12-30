@@ -38,6 +38,12 @@ _SUITE_GATE_RE = re.compile(
     r'|(?:vitest|jest|mocha|rspec|phpunit)'
     r'|go\s+test'
     r'|cargo\s+test'
+    r'|manage\.py["\']?\s+test'
+    r'|mvnw?(?:\.cmd)?\s+(?:[^&|;]*\s)?test'
+    r'|gradlew?(?:\.bat)?\s+(?:[^&|;]*\s)?test'
+    r'|(?:make|dotnet|swift)\s+test'
+    r'|node\s+--test'
+    r'|ctest'
     r')(?![-\w])',
     re.IGNORECASE,
 )
@@ -177,6 +183,11 @@ class GateLedger:
         # cmd -> did any observed pass actually run a test? Absent until a
         # pass has been observed here.
         self._pass_ran_tests: dict[str, bool] = {}
+        # (command, cwd) that runs the project's whole suite, once known.
+        self.full_suite: tuple[str, str | None] | None = None
+        # cmd -> (step label, files): checks proven to depend on a file the
+        # plan never asked for. See workaround_files.
+        self._set_aside: dict[str, tuple[str, list[str]]] = {}
         self._lock = Lock()
 
     def record(self, cmd: str, step_label: str = "") -> None:
@@ -195,7 +206,7 @@ class GateLedger:
                 step_label or "?", unsafe)
             return
         with self._lock:
-            if cmd not in self._gates:
+            if cmd not in self._gates and cmd not in self._set_aside:
                 self._gates[cmd] = step_label
                 _logger.info("[GateLedger] recorded gate (%s): %s",
                              step_label or "?", cmd)
@@ -203,6 +214,15 @@ class GateLedger:
     def gates(self) -> dict[str, str]:
         with self._lock:
             return dict(self._gates)
+
+    def set_aside(self, cmd: str, files: list[str]) -> None:
+        """Stop re-running *cmd*; it is reported at the end instead."""
+        with self._lock:
+            self._set_aside[cmd] = (self._gates.pop(cmd, ""), list(files))
+
+    def set_aside_gates(self) -> dict[str, tuple[str, list[str]]]:
+        with self._lock:
+            return dict(self._set_aside)
 
     def last_output(self, cmd: str) -> str | None:
         """Output of *cmd*'s most recent run, or None if it never ran."""
@@ -214,6 +234,8 @@ class GateLedger:
             self._gates.clear()
             self._last_output.clear()
             self._pass_ran_tests.clear()
+            self._set_aside.clear()
+            self.full_suite = None
 
     def _sample_gate(self, executor, cmd: str,
                      timeout: int) -> tuple[str, str, int | None]:
@@ -376,6 +398,10 @@ class ProjectSnapshots:
         # _last_sha may be the very commit that introduced a regression.
         # Rolling back must target the last *verified* state, not HEAD.
         self._last_green_sha: str | None = None
+        # What the plan declared, and what was here before this session:
+        # a file in neither was added by the run on its own initiative.
+        self.declared_files: set[str] = set()
+        self.files_at_start: set[str] | None = None
 
     # -- plumbing ------------------------------------------------------
 
@@ -488,6 +514,13 @@ class ProjectSnapshots:
 
     def start(self) -> bool:
         """Initialise snapshotting. Returns True when snapshots are live."""
+        live = self._start()
+        if live:
+            from .workaround_files import project_files
+            self.files_at_start = project_files(self.root)
+        return live
+
+    def _start(self) -> bool:
         if not self.enabled:
             return False
 

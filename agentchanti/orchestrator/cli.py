@@ -617,6 +617,23 @@ def _enforce_monotonic_gates(snapshots, executor, stage: str,
         set_status(display, "")
         return True
 
+    # ── Checks that only passed because of a workaround file ──
+    from .workaround_files import workaround_behind
+    _files = workaround_behind(regressions, snapshots, executor,
+                               get_gate_ledger().full_suite)
+    if _files:
+        for _cmd, _label, _out in regressions:
+            get_gate_ledger().set_aside(_cmd, _files)
+            log.warning(
+                "[Workaround] setting aside the check for step %s: it passes "
+                "only while %s exists, which no step asked for, and the "
+                "project's whole test suite fails while it does: %s",
+                _label or "?", ", ".join(_files), _cmd)
+        snapshots.commit_wave(stage)
+        snapshots.mark_green()
+        set_status(display, "")
+        return True
+
     # ── Gate/suite contradiction: report it, do not undo the work ──
     # Some gates cannot be satisfied without violating the task. Observed:
     # a plan gated step 3 on `assert p.can_move()` against a `can_move()`
@@ -2546,12 +2563,6 @@ def _main_impl():
         step_results[idx] = "done"
         return True
 
-    # Clear any lingering planning/analysis status message before execution
-    # starts. Without this, "Requesting steps from planner...", "Analysing
-    # project...", etc. stay pinned to the STATUS panel for the entire run
-    # because nothing inside _execute_step touches show_status. The wiring
-    # verification phase sets/clears its own status independently.
-    display.show_status("")
     pipeline_success = True
 
     # Per-wave snapshots + monotonic gate ledger: every green wave is a
@@ -2563,7 +2574,14 @@ def _main_impl():
     snapshots = ProjectSnapshots(
         os.getcwd(), enabled=getattr(cfg, "WAVE_SNAPSHOTS", True))
     snapshots.start()
+    snapshots.declared_files = getattr(memory, "_plan_declared_files", set())
 
+    # Clear any lingering planning/analysis status message before execution
+    # starts. Without this, "Requesting steps from planner...", "Analysing
+    # project...", etc. stay pinned to the STATUS panel for the entire run
+    # because nothing inside _execute_step touches show_status. The wiring
+    # verification phase sets/clears its own status independently.
+    display.show_status("")
     for wave_idx, wave in enumerate(waves):
         # Filter out already-completed steps (for resume)
         pending = [i for i in wave if i >= start_from]
@@ -3185,6 +3203,12 @@ def _main_impl():
         survivors_detail=_surv_detail)
     if _acceptance_repaired:
         _evidence = replace(_evidence, repaired=_acceptance_repaired)
+    from .wave_snapshots import get_gate_ledger as _ledger_fn
+    _aside = _ledger_fn().set_aside_gates()
+    if _aside:
+        _evidence = replace(_evidence, set_aside=tuple(
+            f"step {_lbl or '?'} (needed {', '.join(_fs)})"
+            for _lbl, _fs in _aside.values()))
     log.info(_evidence.log_line())
 
     if (pipeline_success and not _evidence.independent
