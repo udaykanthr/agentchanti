@@ -1177,6 +1177,20 @@ def run_agent_loop(
             return tool_gates.equivalent_variants(cmd, bridge)
         return platform_equivalent_variants(cmd)
 
+    def _directory_variants(result: str) -> list:
+        """The gate as written for a directory this step works in."""
+        from . import tool_gates
+        if tool_gates.is_tool_gate(verify_cmd, getattr(tools, "_mcp", None)):
+            return []
+        from .gate_directory import gate_directory_variants
+        return gate_directory_variants(
+            verify_cmd, result,
+            [*(required_files or ()), *(preload_files or ()), *edited_files],
+            planned=(getattr(getattr(tools, "_memory", None),
+                             "_plan_declared_files", None)
+                     or required_files or ()),
+            root=getattr(tools, "project_root", None) or ".")
+
     def _try_platform_variants(result: str) -> str:
         """Re-run the gate under the other dialect's reading of it.
 
@@ -1194,7 +1208,8 @@ def run_agent_loop(
         the original verdict untouched.
         """
         nonlocal verify_cmd
-        for reason, variant in _gate_variants(verify_cmd):
+        for reason, variant in (_gate_variants(verify_cmd)
+                                + _directory_variants(result)):
             variant_result = _verify_once(variant)
             if not verify_passed(variant_result):
                 continue

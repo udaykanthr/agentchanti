@@ -1,0 +1,253 @@
+r"""Two questions about WHERE and HOW WIDELY a command looks.
+
+Neither names a framework. Both exist because of one run, 2026-12-29:
+
+A plan gated a stylesheet with a command that needed two directories at
+once: `spacious_site.settings` imports only from inside `spacious_site/`,
+while `spacious_site/core/static/.../styles.css` opens only from the repo
+root. No code could satisfy it. The agent proved that by running the
+corrected command itself, had nowhere to put the finding, and wrote a
+`spacious_site/__init__.py` that made the broken gate pass and
+`manage.py test` crash. :func:`gate_directory_variants` is the corrected
+command, derived instead of discovered.
+
+The run then reported success, because every check it made was scoped:
+`manage.py test core` passed over a project whose `manage.py test` could
+not import anything. :func:`widened_suite` is the unscoped form.
+"""
+
+from __future__ import annotations
+
+import os
+import posixpath
+import re
+from typing import Iterable, List, NamedTuple, Optional, Tuple
+
+_SKIP_DIRS = frozenset({
+    "node_modules", "venv", ".venv", "env", "__pycache__", ".git",
+    ".agentchanti", "dist", "build", "target", ".next", "site-packages",
+})
+
+# ── Which directory a gate was written for ────────────────────────────
+
+_PY_MODULE_RE = re.compile(r"No module named ['\"]?([\w.]+)")
+_QUOTED_MISSING_RE = re.compile(
+    r"(?:Cannot find (?:module|package)"
+    r"|No such file or directory(?::|, \w+)"
+    r"|can't open file"
+    r"|cannot open file"
+    r"|Could not (?:find|read|open)(?: file)?)"
+    r"\s*['\"]([^'\"\n]+)['\"]", re.IGNORECASE)
+_TEST_WORD_RE = re.compile(r"(?:^|[\s:])test(?:[\s:]|$)")
+_JS_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".json")
+
+
+def _norm(path: str) -> str:
+    return posixpath.normpath(
+        re.sub(r"[\\/]+", "/", str(path).strip())).lstrip("/")
+
+
+def _relative(name: str, root: str) -> Optional[str]:
+    """*name* relative to *root*, or None when it lies outside it."""
+    name = re.sub(r"[\\/]+", "/", name)
+    if os.path.isabs(name) or re.match(r"^[A-Za-z]:", name):
+        try:
+            name = os.path.relpath(name, root)
+        except ValueError:                      # another drive
+            return None
+    name = _norm(name)
+    return None if name.startswith("..") or name == "." else name
+
+
+def _missing_candidates(output: str, root: str) -> List[Tuple[str, ...]]:
+    """For each thing *output* says is missing, the paths it could be."""
+    found: List[Tuple[str, ...]] = []
+    for m in _PY_MODULE_RE.finditer(output or ""):
+        base = m.group(1).strip(".").replace(".", "/")
+        if base:
+            found.append((base + ".py", base))
+    for m in _QUOTED_MISSING_RE.finditer(output or ""):
+        raw = m.group(1)
+        rel = _relative(raw, root)
+        if rel is None:
+            continue
+        paths = [rel] + [rel + ext for ext in _JS_EXTS]
+        if not re.match(r"^(?:[./\\]|[A-Za-z]:)", raw):
+            paths.append("node_modules/" + rel)
+        found.append(tuple(paths))
+    return found
+
+
+def _parents(files: Iterable[str], root: str) -> List[str]:
+    """Directories holding *files*, shallowest first, the root excluded."""
+    seen: List[str] = []
+    for f in files or ():
+        rel = _relative(str(f), root)
+        if rel is None:
+            continue
+        parent = posixpath.dirname(rel)
+        while parent:
+            if parent not in seen and os.path.isdir(os.path.join(root, parent)):
+                seen.append(parent)
+            parent = posixpath.dirname(parent)
+    return sorted(seen, key=lambda d: (d.count("/"), d))
+
+
+def gate_directory_variants(cmd: str, output: str, files: Iterable[str],
+                            planned: Iterable[str] = (),
+                            root: str = ".") -> List[Tuple[str, str]]:
+    """*cmd* re-read as written for a directory the step works in.
+
+    Offered only on proof that the directory is the problem: the failure
+    names something absent from the root and present under a directory
+    holding one of the step's own *files*. "It passes over there" is not
+    enough on its own, because a narrower place to look is an easy way to
+    pass.
+
+    Never offered for:
+      * a test suite, which passes in a subdirectory by running fewer tests;
+      * a command that already chooses its directory;
+      * a missing file the plan promised at the root, which is work not
+        done yet, however similar a file next door looks.
+
+    Paths written from the root are shortened to match, since the gate that
+    motivated this mixed both viewpoints and failed from either. The caller
+    must believe a variant only if it passes.
+    """
+    from .wave_snapshots import is_suite_gate
+    if not cmd or not output or cmd.lstrip().lower().startswith("cd "):
+        return []
+    if is_suite_gate(cmd) or _TEST_WORD_RE.search(cmd):
+        return []
+    root = os.path.abspath(root)
+    promised = {r.lower() for r in (_relative(str(p), root)
+                                    for p in (planned or ())) if r}
+
+    def _exists(paths, base=""):
+        return any(os.path.exists(os.path.join(root, base, p)) for p in paths)
+
+    missing = [paths for paths in _missing_candidates(output, root)
+               if not _exists(paths)
+               and not any(p.lower() in promised for p in paths)]
+    if not missing:
+        return []
+
+    variants: List[Tuple[str, str]] = []
+    for d in _parents(files, root):
+        if not any(_exists(paths, d) for paths in missing):
+            continue
+        prefix = r"[\\/]+".join(re.escape(p) for p in d.split("/"))
+        shortened = re.sub(
+            rf"(?<![\w.\\/-])(\.[\\/]+)?{prefix}[\\/]+",
+            lambda m: m.group(1) or "", cmd)
+        where = f'"{d}"' if " " in d else d
+        variants.append((f"run-from-{d}", f"cd {where} && {shortened}"))
+    return variants
+
+
+# ── A suite command without its scope ─────────────────────────────────
+
+class WidenedSuite(NamedTuple):
+    cmd: str
+    cwd: Optional[str]
+
+
+def _program(token: str) -> str:
+    name = re.split(r"[\\/]", token.strip("\"'"))[-1].lower()
+    name = re.sub(r"\.(?:exe|cmd|bat)$", "", name)
+    return "python" if re.fullmatch(r"python[\d.]*|py", name) else name
+
+
+def widened_suite(declared: str, base: str,
+                  cwd: Optional[str] = None) -> Optional[WidenedSuite]:
+    """*declared* with its scoping arguments removed, or None.
+
+    None unless *declared* is the same runner as *base* (the project's
+    ordinary test command) plus something that narrows it. A different
+    runner resolves imports differently, and substituting one manufactures
+    failures the suite never had; the caller's own comments record that.
+
+    A runner that is a script in a subdirectory (`python site/manage.py`)
+    is run from there, which is where a person would run it.
+    """
+    text = " ".join((declared or "").split())
+    lead = re.match(r"^cd\s+(\"[^\"]+\"|\S+)\s*&&\s*(.+)$", text)
+    if lead:
+        cwd = os.path.join(cwd or "", lead.group(1).strip('"'))
+        text = lead.group(2)
+    if not text or re.search(r"[&|;<>]", text):
+        return None
+    everything = [t for t in base.split() if t.startswith("./...")]
+    want = [t for t in base.split() if t not in everything]
+    if want[:2] == ["python", "-m"] and _program(text.split()[0]) != "python":
+        want = want[2:]             # `pytest x.py` and `python -m pytest`
+
+    kept: List[str] = []
+    dropped = False
+    i = 0
+    for tok in re.findall(r"(?:\"[^\"]*\"|'[^']*'|\S)+", text):
+        if tok in everything:
+            continue
+        if i < len(want) and _program(tok) == _program(want[i]):
+            i += 1
+            script = re.split(r"[\\/]", tok)
+            if tok.lower().endswith(".py") and len(script) > 1:
+                cwd = os.path.join(cwd or "", *script[:-1])
+                tok = script[-1]
+            kept.append(tok)
+        elif tok.startswith("-"):
+            if i == len(want):
+                kept.append(tok)
+        elif i == len(want):
+            dropped = True
+            # `-k expr`: the flag means nothing without its value.
+            if len(kept) > len(want) and "=" not in kept[-1]:
+                kept.pop()
+        else:
+            return None
+    if i < len(want) or not dropped:
+        return None
+    return WidenedSuite(" ".join(kept + everything), cwd or None)
+
+
+_FAILURE_LINE_RE = re.compile(
+    r"^\W*(?:FAIL(?:ED)?|ERROR)\b[: ]+(.+)$", re.MULTILINE)
+
+
+def _failure_lines(output: str) -> List[str]:
+    """Lines naming one failure, without totals like `FAILED (errors=2)`."""
+    return [m.group(1).replace("\\", "/")
+            for m in _FAILURE_LINE_RE.finditer(output or "")
+            if not re.match(r"^\W*\w+=\d", m.group(1))]
+
+
+def reports_a_failure(output: str) -> bool:
+    return bool(_failure_lines(output))
+
+
+def failures_are_foreign(output: str, own_files: Iterable[str],
+                         root: str = ".") -> bool:
+    """Is every failure in a test file this run did not write?
+
+    A wider run also collects the user's older tests and the seeded
+    contract. Those may be red for reasons this run is not answerable for,
+    and the evidence stage judges them on its own terms.
+    """
+    from .dependency_check import _is_test_file
+    own = {os.path.normcase(os.path.abspath(f)) for f in own_files}
+    foreign = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        for n in names:
+            path = os.path.join(base, n)
+            if (_is_test_file(_norm(os.path.relpath(path, root)))
+                    and os.path.normcase(os.path.abspath(path)) not in own):
+                foreign.append(_norm(os.path.relpath(path, root)))
+    if not foreign:
+        return False
+    lines = _failure_lines(output)
+    if not lines:
+        return True         # unattributable, and there is someone else to blame
+    marks = [(f, posixpath.splitext(f)[0].replace("/", ".")) for f in foreign]
+    return all(any(path in ln or re.search(rf"(?<!\w){re.escape(dotted)}(?!\w)", ln)
+                   for path, dotted in marks) for ln in lines)
