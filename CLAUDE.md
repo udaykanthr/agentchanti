@@ -2091,6 +2091,52 @@ and a seeded contract is re-seeded when it should have been reused. Read
 as `utf-8-sig`, which strips a BOM when present and is byte-identical
 otherwise.
 
+### Rules That Name No Framework (orchestrator/gate_directory.py)
+
+Measured 2026-12-29, `django-webapp` on gpt-5.6-terra: the run claimed
+success with independent evidence over a site whose `manage.py test` could
+not import a module. Three defects, and each has a framework-shaped fix
+(block `__init__.py` beside `manage.py`, add `tests.py` to the Django list)
+that would cover one spelling of it. These cover the class.
+
+**A gate that needs two directories** (`gate_directory_variants`). The plan
+gated a stylesheet on `import spacious_site.settings` and
+`spacious_site/core/static/.../styles.css` in one command: the first
+resolves only inside `spacious_site/`, the second only from the root. The
+agent ran the corrected form itself, had nowhere to put the finding, and
+wrote a `spacious_site/__init__.py` that satisfied the gate and broke test
+discovery. The corrected form is now derived: `cd D && <gate>` with paths
+under D shortened. **Changing directory alone would not have fixed it.**
+Offered only when the failure NAMES something absent from the root and
+present under a directory holding the step's own files, and believed only
+if it passes. Never for a suite, which passes in a subdirectory by running
+fewer tests, and never when the missing file is one the plan promised at
+the root.
+
+**A scoped pass is not the suite passing** (`widened_suite`,
+`pipeline._failing_unscoped_suite`). `manage.py test core` was green while
+`manage.py test` was not. When BulkTest's plan-declared gate is the
+project's ordinary runner plus a scope, the unscoped form runs too, and a
+failure goes to the usual fix attempt. Another runner is never substituted
+(import roots differ), so `python -m unittest test_x.py` against a pytest
+base is NOT widened. Failures only in test files this run did not write are
+logged and do not convict. Replayed on ten archived projects: one flagged,
+the incident.
+
+**No tests then, no tests now** (`GateLedger`, `_only_says_no_tests`).
+Measured 2026-12-30: `npm run build && npm test` was recorded green while no
+test existed, because the script passed `--passWithNoTests`. The next step
+dropped the flag, the command exited 1 on `No test files found`, and the
+wave was rolled back as a REGRESSION. A failing empty collection is not a
+regression when every pass the ledger observed was empty too. One pass that
+ran a test restores the ordinary rule, so deleting tests is still caught.
+
+**An unused export breaks nothing** (`run_dependency_check`). It is true of
+every file loaded by location, and the exclusion list has no end. It now
+earns a model call only when the plan named the consumer (`imported_by`);
+otherwise it is logged. The cost: a component the plan never said to mount,
+and nobody mounted, is noted rather than repaired.
+
 ### Key Subsystems
 
 - **Config** (`config.py`): Priority resolution: CLI args > env vars > `.agentchanti.yaml` > defaults

@@ -23,6 +23,7 @@ from agentchanti.orchestrator.dependency_check import (
     _scan_balanced_destructure,
     _split_top_level_params,
 )
+from agentchanti.orchestrator.plan_step import PlanStep
 
 
 # ── extract_file_deps ────────────────────────────────────────────
@@ -853,11 +854,16 @@ class TestRunDependencyCheck:
                     }
                 return {}
 
+        # The plan names the consumer. Without that an unused export is only
+        # noted; see tests/orchestrator/test_generic_gate_scope.py.
+        step = PlanStep(id="1", step_type="CODE", description="Header",
+                        target_files=["src/Header.tsx"],
+                        imported_by=["src/App.tsx"], status="completed")
         result = run_dependency_check(
             0, "Create Header", ["src/Header.tsx"],
             before, after,
             _FakeMemory(files), llm, ParseExecutor(),
-            _FakeDisplay(), "typescript",
+            _FakeDisplay(), "typescript", all_plan_steps=[step],
         )
         assert llm.called
         assert "src/App.tsx" in result

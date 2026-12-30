@@ -24,6 +24,18 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **Long command output keeps its end.** Output over 8,000 characters was
   cut to its start, which dropped the traceback's last line and the test
   tally. Both ends are kept now.
+- **A check written for the wrong folder is corrected.** When a step's
+  check fails because something is missing at the project root but present
+  in the folder the step works in, it is retried from there, and used only
+  if it passes. Before, the model could add stray files to satisfy it.
+- **A passing check on some tests no longer stands for all of them.** After
+  the plan's own test command passes, the project's whole suite runs too.
+  Failures in tests the run did not write are reported, not held against it.
+- **"No tests found" is not a regression when there never were any.** A
+  test command that passed before any test existed, then failed for the
+  same reason, rolled back correct work and ended the run.
+- **Unused code no longer costs a model call.** A new file nothing imports
+  is repaired only when the plan named the file that should import it.
 - **Scaffolding a new Vite, Vue or Next.js project no longer trips over
   agentchanti's own files.** `npm create vite@latest .` was cancelled
   because `.agentchanti/` and the acceptance contract were already in the

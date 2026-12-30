@@ -338,6 +338,7 @@ class IntegrationGap:
     target_file: str | None     # The file that should reference/be referenced
     symbol: str                 # The symbol name(s) involved
     description: str            # Human-readable explanation
+    plan_declared: bool = False  # The plan names target_file as the consumer
 
 
 @dataclass
@@ -1471,6 +1472,7 @@ def find_gaps(
                     f"but no other file imports it."
                     + (f" Likely parent: '{likely_parent}'." if likely_parent else "")
                 ),
+                plan_declared=bool(plan_parent),
             ))
 
     # ── 2. Broken imports ──
@@ -1883,19 +1885,24 @@ def run_dependency_check(
         display.step_info(step_idx, "[DepCheck] All dependencies connected.")
         return {}
 
-    # For orphaned exports where both plan and heuristic returned None,
-    # let the main fix prompt identify the correct parent (0 extra LLM
-    # calls — parent guessing is folded into the single fix call).
-    # Enrich the gap description so the fix LLM knows it must choose.
-    for gap in gaps:
-        if gap.gap_type == "orphaned_export" and gap.target_file is None:
-            _logger.debug(
-                "[DepCheck] No parent identified for '%s' — "
-                "fix prompt will determine parent", gap.source_file)
-            gap.description += (
-                " No parent file identified — choose the most appropriate "
-                "existing file to add the import to."
-            )
+    # "Nothing imports this" breaks nothing. It is true of every file a
+    # framework, a test runner or a tool loads by location, and there is no
+    # end to that list: Django app modules, then Next routes, then on
+    # 2026-12-29 Django's `tests.py`, whose "fix" cost ~4,900 tokens and
+    # re-exported the tests from a package initializer. So an orphan earns
+    # a model call only when the PLAN named the file that should import it,
+    # which makes the missing edge a broken promise rather than a guess.
+    # Anything that does break is one of the other gap types, a red gate or
+    # a red build.
+    _unproven = [g for g in gaps
+                 if g.gap_type == "orphaned_export" and not g.plan_declared]
+    for gap in _unproven:
+        _logger.info("[DepCheck] Noted, not acted on: %s The plan names no "
+                     "consumer for it.", gap.description)
+    gaps = [g for g in gaps if g not in _unproven]
+    if not gaps:
+        display.step_info(step_idx, "[DepCheck] Nothing broken.")
+        return {}
 
     # Report gaps
     display.step_info(

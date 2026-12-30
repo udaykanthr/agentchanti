@@ -180,4 +180,4 @@ def test_the_loop_asks_a_tool_gate_for_tool_variants():
     assert "def _gate_variants(" in src
     assert "tool_gates.equivalent_variants(cmd, bridge)" in src
     # and the retry must go through it rather than the shell-only source
-    assert "for reason, variant in _gate_variants(verify_cmd):" in src
+    assert "for reason, variant in (_gate_variants(verify_cmd)" in src
