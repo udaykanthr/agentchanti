@@ -1155,6 +1155,35 @@ and ignores build output, so `rm -rf node_modules && npm install` stays
 ordinary while `rmdir /s /q my-app` does not. The refusal says what it
 means: *if a directory is in the way, the premise is probably wrong.*
 
+### A Scaffolder Refuses The Directory We Filled (scaffold.py)
+
+`create-vite`, `create-next-app` and `create-vue` refuse a target holding
+files they do not recognise, and a run's root always does: `.agentchanti/`
+and the contract seeded before step 1. Measured 2026-12-29, react-todo on
+gpt-5.6-terra: `npm create vite@latest .` printed `Operation cancelled`,
+exited 0, and cost an 8-turn recovery, ~35k tokens, 18% of the run. Either
+of our two files alone reproduces it; `.git` alone does not.
+
+The recovery reached for `--overwrite`, which **deletes everything in the
+directory except `.git`** — the user's files, the contract, and
+`.agentchanti/snapshots`, so the undo goes with the work. Vue's `--force`
+does the same, though its help text says only "create the project even if
+the directory is not empty".
+
+`Executor.run_command` therefore runs a scaffold aimed at `.` unchanged in
+an empty staging directory **of the same name** (the package name is taken
+from it) and moves the result up. Conflicts are collected before the first
+move, so a refusal changes nothing; an existing README/LICENSE/AGENTS.md is
+kept and `.gitignore` gains only missing lines. An existing `package.json`
+is refused before anything runs. The wiping flag is dropped when staging
+applies, since staging starts empty, and refused otherwise when the target
+holds files.
+
+Not staged, and so unchanged: a scaffold that is not the first command of
+an `&&` chain, and `create-next-app` with pnpm, whose `node_modules` links
+are absolute on Windows. The snapshot still lives inside the project; moving
+agentchanti's state out of it is the root fix and is separate work.
+
 ### An Undo That Does Not Depend On Git (snapshot.py)
 
 The two fixes above are guards: the scan no longer reports a real project

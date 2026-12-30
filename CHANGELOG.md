@@ -36,6 +36,16 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   same reason, rolled back correct work and ended the run.
 - **Unused code no longer costs a model call.** A new file nothing imports
   is repaired only when the plan named the file that should import it.
+- **Scaffolding a new Vite, Vue or Next.js project no longer trips over
+  agentchanti's own files.** `npm create vite@latest .` was cancelled
+  because `.agentchanti/` and the acceptance contract were already in the
+  folder. The scaffold now runs in an empty staging folder and is moved up.
+  If it would replace a file you already have, nothing is changed and the
+  conflict is reported.
+- **`--overwrite` (Vite) and `--force` (Vue) can no longer delete your
+  files.** Both empty the target folder first, including agentchanti's own
+  restore snapshots. The flag is dropped when the scaffold can be staged,
+  and the command is refused when the folder holds work.
 
 ## 0.13.2 — 2026-12-28
 
