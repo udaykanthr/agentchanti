@@ -3116,7 +3116,9 @@ def _run_diagnosis_loop(step_idx: int, step_text: str, error_info: str, *,
                 display=display, step_idx=step_idx, language=language,
                 max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
                 verify_cmd=_rec_verify,
-                escalation_client=getattr(coder, "escalation_client", None))
+                escalation_client=getattr(coder, "escalation_client", None),
+                required_files=set(
+                    getattr(plan_step, "target_files", None) or ()))
         except Exception as rec_exc:
             # This function promises that a crash during diagnosis fails the
             # STEP, not the run — but the recovery call sat outside the
@@ -4453,6 +4455,53 @@ def _plan_declared_suite_cmd(all_plan_steps, test_files) -> str | None:
     return None
 
 
+def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
+                            test_files, executor
+                            ) -> tuple[str, str | None, str] | None:
+    """``(command, cwd, output)`` when the WHOLE suite fails, else None.
+
+    The plan's gate covers the test files the plan wrote, which is not the
+    claim "the project's tests pass". Measured 2026-12-29: `manage.py test
+    core` passed while `manage.py test` could not import a single module,
+    and the run reported success with independent evidence.
+
+    Only a real verdict about this run's work is returned. A crashed
+    runner, an empty collection, and failures confined to tests this run
+    did not write are logged and leave the scoped result standing.
+    """
+    from .evidence import empty_suite_reason
+    from .gate_directory import (failures_are_foreign, reports_a_failure,
+                                 widened_suite)
+    from .wave_snapshots import is_abnormal_exit
+    wide = widened_suite(declared, base_cmd, cwd)
+    if wide is None:
+        return None
+    _logger.info("[BulkTest] Scoped gate passed — running the whole suite: "
+                 "%s (cwd=%s)", wide.cmd, wide.cwd or ".")
+    ok, out = executor.run_command(wide.cmd, cwd=wide.cwd)
+    if not ok and is_abnormal_exit(getattr(executor, "last_exit_code", None)):
+        ok, out = executor.run_command(wide.cmd, cwd=wide.cwd)
+    out = out or ""
+    if ok:
+        return None
+    # Go prints `[no test files]` for each package without tests, beside
+    # real failures from the others, so a reported failure outranks it.
+    empty = None if reports_a_failure(out) else empty_suite_reason(out)
+    if empty:
+        why = f"it collected no tests ({empty})"
+    elif is_abnormal_exit(getattr(executor, "last_exit_code", None)):
+        why = "the runner crashed twice"
+    elif failures_are_foreign(out, test_files, wide.cwd or "."):
+        why = "every failure is in a test file this run did not write"
+    else:
+        _logger.warning("[BulkTest] `%s` passes but `%s` FAILS — the scoped "
+                        "gate was hiding it", declared, wide.cmd)
+        return wide.cmd, wide.cwd, out
+    _logger.warning("[BulkTest] `%s` did not pass, but %s — keeping the "
+                    "scoped verdict", wide.cmd, why)
+    return None
+
+
 def declared_gate_cwd(cmd: str, subproject_cwd: str | None) -> str | None:
     """Where to launch a plan-declared gate: None means the repo root.
 
@@ -4635,6 +4684,7 @@ def run_bulk_test_execution_and_fix(
     # framework runner if it genuinely does not pass.
     from .wave_snapshots import is_abnormal_exit
     _declared_suite = _plan_declared_suite_cmd(all_plan_steps, test_files)
+    _wide_output: str | None = None
     if _declared_suite and _declared_suite != " ".join(base_cmd.split()):
         # A gate that opens with its own `cd` already knows where to run.
         # Handing it the sub-project cwd as WELL applies the prefix twice:
@@ -4671,6 +4721,13 @@ def run_bulk_test_execution_and_fix(
             _pf_ok, _pf_out = executor.run_command(
                 _declared_suite, cwd=_pf_cwd)
         if _pf_ok:
+            _wide = _failing_unscoped_suite(
+                _declared_suite, base_cmd, _pf_cwd, test_files, executor)
+            if _wide is not None:
+                # From here on the unscoped command IS the suite: the fix
+                # attempt below is held to it, in the directory it failed in.
+                base_cmd, subproject_cwd, _wide_output = _wide
+        if _pf_ok and _wide_output is None:
             _logger.info("[BulkTest] Suite passed via plan-declared gate — "
                          "skipping framework re-run.")
             print("  [BulkTest] All tests passed (plan-declared gate).")
@@ -4678,8 +4735,9 @@ def run_bulk_test_execution_and_fix(
                 display.record_test_result(
                     fpath, passed=1, total=1, failures=[])
             return True, ""
-        _logger.info("[BulkTest] Plan-declared gate did not pass — falling "
-                     "back to framework runner (%s).", base_cmd)
+        if _wide_output is None:
+            _logger.info("[BulkTest] Plan-declared gate did not pass — "
+                         "falling back to framework runner (%s).", base_cmd)
 
     # The runner itself is a pipeline dependency, not a project one — make
     # sure it exists before the framework runner needs it. Deliberately
@@ -4690,8 +4748,12 @@ def run_bulk_test_execution_and_fix(
         _ensure_pytest_available(executor, cwd=subproject_cwd)
 
     # ── Step 1: Run all tests ──
-    ok, output = executor.run_command(base_cmd, cwd=subproject_cwd)
-    if not ok and is_abnormal_exit(getattr(executor, "last_exit_code", None)):
+    if _wide_output is not None:
+        ok, output = False, _wide_output        # just measured, above
+    else:
+        ok, output = executor.run_command(base_cmd, cwd=subproject_cwd)
+    if (not ok and _wide_output is None
+            and is_abnormal_exit(getattr(executor, "last_exit_code", None))):
         # Same category error the plan-declared gate above guards against,
         # one command later: the runner DIED rather than reporting
         # failures, so there is no verdict to believe. Observed on a green

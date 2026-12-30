@@ -18,7 +18,46 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   project folder means `--restore` no longer finds its snapshots; the
   message says where it looked.
 
-## Unreleased
+### Fixed
+
+- **Recovery no longer finishes a step whose planned files are missing.**
+  The first attempt at a step keeps going while a file the plan declared
+  has not been written; the recovery attempt did not check. A Django run
+  was marked complete with five password-reset templates never created.
+- **Django acceptance contracts are accepted, and can run.** A generated
+  contract was refused unless it contained the text `import unittest`,
+  which a suite built on `django.test.TestCase` does not need. Accepted
+  ones could not run either, because `python -m unittest` loads no Django
+  settings and creates no test database. Both are handled now. A refused
+  reply also logs its reason, and the retry is told what was wrong.
+- **The model is shown why the automatic check failed.** After each edit
+  agentchanti runs the step's check, but a failure was not passed on, so
+  the next turn was spent editing blind or re-running it.
+- **Long command output keeps its end.** Output over 8,000 characters was
+  cut to its start, which dropped the traceback's last line and the test
+  tally. Both ends are kept now.
+- **A check written for the wrong folder is corrected.** When a step's
+  check fails because something is missing at the project root but present
+  in the folder the step works in, it is retried from there, and used only
+  if it passes. Before, the model could add stray files to satisfy it.
+- **A passing check on some tests no longer stands for all of them.** After
+  the plan's own test command passes, the project's whole suite runs too.
+  Failures in tests the run did not write are reported, not held against it.
+- **"No tests found" is not a regression when there never were any.** A
+  test command that passed before any test existed, then failed for the
+  same reason, rolled back correct work and ended the run.
+- **Unused code no longer costs a model call.** A new file nothing imports
+  is repaired only when the plan named the file that should import it.
+- **Scaffolding a new Vite, Vue or Next.js project no longer trips over
+  agentchanti's own files.** `npm create vite@latest .` was cancelled
+  because `.agentchanti/` and the acceptance contract were already in the
+  folder. The scaffold now runs in an empty staging folder and is moved up.
+  If it would replace a file you already have, nothing is changed and the
+  conflict is reported.
+- **`--overwrite` (Vite) and `--force` (Vue) can no longer delete your
+  files.** Both empty the target folder first, including agentchanti's own
+  restore snapshots. The flag is dropped when the scaffold can be staged,
+  and the command is refused when the folder holds work.
 
 ## 0.13.2 — 2026-12-28
 

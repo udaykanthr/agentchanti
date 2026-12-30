@@ -616,6 +616,25 @@ def _missing_required(tools: AgentTools,
     return missing
 
 
+def _gate_feedback(verify_cmd: str, result: str, shown: str | None,
+                   missing: list[str]) -> str:
+    """What the automatic check said after the model's change.
+
+    A step still writing its files is expected to be red, so the missing
+    ones are named first: otherwise the failure reads as a defect in the
+    file just written.
+    """
+    text = (f"Automatic check after your change: "
+            f"`{truncate_middle(verify_cmd, 400)}` does not pass yet.")
+    if missing:
+        text += (" Declared target file(s) not written yet: "
+                 + ", ".join(missing) + ".")
+    if result == shown:
+        return text + " The output is identical to the previous check."
+    return (text + f"\n{truncate_middle(result, 1500)}\n\nYou do not need to "
+            "run it yourself; it runs after every change.")
+
+
 def _preload_target_files(tools: AgentTools,
                           paths: list[str] | None,
                           full_paths: set[str] | None = None) -> str:
@@ -1158,6 +1177,20 @@ def run_agent_loop(
             return tool_gates.equivalent_variants(cmd, bridge)
         return platform_equivalent_variants(cmd)
 
+    def _directory_variants(result: str) -> list:
+        """The gate as written for a directory this step works in."""
+        from . import tool_gates
+        if tool_gates.is_tool_gate(verify_cmd, getattr(tools, "_mcp", None)):
+            return []
+        from .gate_directory import gate_directory_variants
+        return gate_directory_variants(
+            verify_cmd, result,
+            [*(required_files or ()), *(preload_files or ()), *edited_files],
+            planned=(getattr(getattr(tools, "_memory", None),
+                             "_plan_declared_files", None)
+                     or required_files or ()),
+            root=getattr(tools, "project_root", None) or ".")
+
     def _try_platform_variants(result: str) -> str:
         """Re-run the gate under the other dialect's reading of it.
 
@@ -1175,7 +1208,8 @@ def run_agent_loop(
         the original verdict untouched.
         """
         nonlocal verify_cmd
-        for reason, variant in _gate_variants(verify_cmd):
+        for reason, variant in (_gate_variants(verify_cmd)
+                                + _directory_variants(result)):
             variant_result = _verify_once(variant)
             if not verify_passed(variant_result):
                 continue
@@ -1295,6 +1329,9 @@ def run_agent_loop(
         _gate_cache = _run_verify()
         _dirty_since_gate = False
         return _gate_cache
+
+    # The last failing verdict the model was shown, so a repeat is one line.
+    _shown_gate: str | None = None
 
     # The gate's verdict before this step does anything, which is the only
     # moment it can be taken. Deliberately NOT an early exit: a gate that
@@ -1622,6 +1659,24 @@ def run_agent_loop(
                     return _finish("verified-early", turn, (True, (
                         f"Step verified complete on turn {turn}: "
                         f"{verify_cmd} passes.")))
+                # Say so. This verdict used to be dropped, so the next turn
+                # was spent editing blind or re-running the command to see
+                # what the harness had just seen. Measured 2026-12-29,
+                # react-todo: 29,256 characters of failure, a next prompt
+                # ~140 tokens longer, and 8 turns without the cause.
+                #
+                # Not when the model ran this very command last: it is
+                # already looking at the output.
+                if not (_last_call is not None
+                        and _last_call.name == "run_command"
+                        and (_last_call.arguments.get("command") or "")
+                        .strip() == verify_cmd.strip()):
+                    messages.append(Message(role="user", content=(
+                        _gate_feedback(verify_cmd, _early, _shown_gate,
+                                       _missing_required(
+                                           tools, required_files))
+                        + f" {max_turns - turn} turn(s) remain.")))
+                    _shown_gate = _early
             continue
 
         # A reply cut at the output cap with no tool call is not a "done"
@@ -1985,8 +2040,16 @@ def run_recovery_loop(llm_client, tools: AgentTools, step_text: str,
                       language: str | None = None,
                       max_turns: int = 8,
                       verify_cmd: str | None = None,
-                      escalation_client=None) -> tuple[bool, str]:
+                      escalation_client=None,
+                      required_files: set[str] | None = None,
+                      ) -> tuple[bool, str]:
     """One bounded loop attempt to recover a failed step.
+
+    *required_files* are the step's declared targets, held to the same rule
+    as in the first attempt: a green gate does not end the loop early while
+    one is missing. Measured 2026-12-29, django-webapp: the main loop ran
+    out of turns with five password-reset templates unwritten, recovery
+    fixed the gate and exited, and the step was reported complete.
 
     Replaces the diagnose → fix → re-run machinery: the model gets the
     real error, inspects the actual project state with tools, fixes the
@@ -2022,6 +2085,13 @@ def run_recovery_loop(llm_client, tools: AgentTools, step_text: str,
         # tried so far, including the recovery attempt before it.
         digest = attempt_digest(step_idx)
         ctx = (context + "\n\n" + digest) if digest else context
+        # Recomputed per attempt, and said up front: finding out one green
+        # gate at a time costs a turn each.
+        missing = _missing_required(tools, required_files)
+        if missing:
+            ctx += ("\n\nThe step also declares target file(s) that do not "
+                    "exist yet. Create them with the content the step "
+                    "describes: " + ", ".join(missing))
         if latest_error:
             ctx += ("\n\nA previous recovery attempt by another model "
                     "FAILED:\n" + truncate_middle(latest_error, 2000))
@@ -2029,6 +2099,7 @@ def run_recovery_loop(llm_client, tools: AgentTools, step_text: str,
             client, tools, step_text, task,
             display=display, step_idx=step_idx, language=language,
             max_turns=max_turns, verify_cmd=verify_cmd, context=ctx,
+            required_files=required_files,
             _recovery=True, attempt_label=label)
         # Only meaningful when no verify_cmd gated the exit — a passing
         # deterministic check outranks the model's own pessimism.

@@ -850,6 +850,36 @@ because with no contract there was nothing independent left to verify it.
 An unusable *response* is not a contract that was judged and refused, which
 is the reasoning the repair path directly above already carries.
 
+### A Django Contract Refused For Its Import Line (acceptance_seed.py `_unusable_reason`, `_with_django_setup`)
+
+`_looks_like_a_suite` required the literal text `import unittest`.
+Measured 2026-12-29, django-webapp: both seeding replies were refused,
+nothing independent was left, and a working site exited 1. The log gave no
+reason, so it took three fresh samples of the same prompt to find it: two
+of the three opened `from django.test import TestCase` and were refused,
+and all three were sound. The check now reads the syntax tree (a class
+with a test method, and either a unittest import or a `*TestCase` base),
+logs why it refuses, and puts that reason in the retry prompt.
+
+**Accepting them was only half.** None of the three could run:
+`python -m unittest` loads no settings and creates no test database, which
+is what `manage.py test` adds. `_with_django_setup` prepends that setup,
+finding `manage.py` up to two folders down and reading the settings module
+from it. It is ours rather than the model's because the model writes
+before the project exists and cannot know that name. It uses a test
+database, never the project's own. With no `manage.py` yet it raises
+`ModuleNotFoundError`, so the per-wave check defers as for any unbuilt
+project; a missing template, URL name or table defers too, because
+Django's test client re-raises what a view raises and those would
+otherwise read as the contract crashing. All three samples pass against
+the finished site from that run.
+
+At the end of the run those errors are reported as a likely defect in the
+**project**. The first live run after the fix earned that: 8 of 9 tests
+passed and the ninth hit `NoReverseMatch: 'password_reset_confirm'`, a
+reset email linking to a route nobody wrote, so the page returned a 500
+for any registered address. Every gate and external probe had passed.
+
 ### A Contract The Run Wrote Cannot Fail The Run (evidence.py `seeded_contract_was_the_only_witness`)
 
 The detectors above close one contract mistake each, and the next run found another. Measured 2026-09-13..15 on one prompt: four consecutive runs exited 1 over working games, each on a different mistake — README wording, `parents[1]` from the project root, a Win32 window lookup that could never match a venv child process, and the exact text `>=2.5`/`<3.0` in requirements.txt (the plan wrote `pygame~=2.6`, which satisfies it). Every one was verified by hand: the code was right. The failing mechanism was unchanged since 0.7.0; what made it fire was that `require_independent_evidence` turns "nothing independent verified this" into exit 1, and a seeded contract that did not pass was the only candidate — the model grading the model, which the demotion rule already refuses to let convict the code.
@@ -1133,6 +1163,35 @@ and ignores build output, so `rm -rf node_modules && npm install` stays
 ordinary while `rmdir /s /q my-app` does not. The refusal says what it
 means: *if a directory is in the way, the premise is probably wrong.*
 
+### A Scaffolder Refuses The Directory We Filled (scaffold.py)
+
+`create-vite`, `create-next-app` and `create-vue` refuse a target holding
+files they do not recognise, and a run's root always does: `.agentchanti/`
+and the contract seeded before step 1. Measured 2026-12-29, react-todo on
+gpt-5.6-terra: `npm create vite@latest .` printed `Operation cancelled`,
+exited 0, and cost an 8-turn recovery, ~35k tokens, 18% of the run. Either
+of our two files alone reproduces it; `.git` alone does not.
+
+The recovery reached for `--overwrite`, which **deletes everything in the
+directory except `.git`** — the user's files, the contract, and
+`.agentchanti/snapshots`, so the undo goes with the work. Vue's `--force`
+does the same, though its help text says only "create the project even if
+the directory is not empty".
+
+`Executor.run_command` therefore runs a scaffold aimed at `.` unchanged in
+an empty staging directory **of the same name** (the package name is taken
+from it) and moves the result up. Conflicts are collected before the first
+move, so a refusal changes nothing; an existing README/LICENSE/AGENTS.md is
+kept and `.gitignore` gains only missing lines. An existing `package.json`
+is refused before anything runs. The wiping flag is dropped when staging
+applies, since staging starts empty, and refused otherwise when the target
+holds files.
+
+Not staged, and so unchanged: a scaffold that is not the first command of
+an `&&` chain, and `create-next-app` with pnpm, whose `node_modules` links
+are absolute on Windows. The snapshot still lives inside the project; moving
+agentchanti's state out of it is the root fix and is separate work.
+
 ### An Undo That Does Not Depend On Git (snapshot.py)
 
 The two fixes above are guards: the scan no longer reports a real project
@@ -1244,6 +1303,32 @@ tokens — and all four components were correct. The gap is instructive:
 which is why its tests passed, and **nothing covered a findstr the planner
 wrote itself**. A translation is not a guard; the guard has to sit where
 the command arrives.
+
+### A Red Gate Nobody Was Shown (agent_loop.py `_gate_feedback`)
+
+The early gate runs the step's `verify:` after every turn that changed
+something. A pass ended the loop; a failure was **dropped**. Measured
+2026-12-29, react-todo: 29,256 characters of vitest failure, a next prompt
+~140 tokens longer, and 8 turns spent editing without the cause or
+re-running a command the harness had just run. The verdict is now appended
+as a user message, capped at 1,500 characters. An identical repeat is one
+line, declared files still unwritten are named first (a step mid-way
+through its files is expected to be red), and nothing is sent when the
+model ran that same command last, since it already has the output.
+
+The cap was useless until `run_command` changed too: `_truncate` kept the
+first 8,000 characters, and a traceback names its exception on the last
+line. `_truncate_output` keeps both ends, as `truncate_middle` does.
+
+**Recovery is held to the declared targets.** `run_agent_loop` declines an
+early exit while a `required_files` entry is missing, and
+`run_recovery_loop` never passed the set. Measured the same day,
+django-webapp: the main loop ran out of turns with five templates
+unwritten, recovery fixed the gate, exited `verified-early`, and three
+password-reset pages silently fell back to Django admin's. The missing
+files are also named in the recovery context, recomputed per attempt. The
+bound is unchanged: this only declines the EARLY exit, so a done claim on
+a green gate still passes and the ghost reports what is missing.
 
 ### A Turn Cut At The Output Cap Is Not A Done Claim (agent_loop.py)
 
@@ -2023,6 +2108,52 @@ prompt saved by two different editors produces two different fingerprints
 and a seeded contract is re-seeded when it should have been reused. Read
 as `utf-8-sig`, which strips a BOM when present and is byte-identical
 otherwise.
+
+### Rules That Name No Framework (orchestrator/gate_directory.py)
+
+Measured 2026-12-29, `django-webapp` on gpt-5.6-terra: the run claimed
+success with independent evidence over a site whose `manage.py test` could
+not import a module. Three defects, and each has a framework-shaped fix
+(block `__init__.py` beside `manage.py`, add `tests.py` to the Django list)
+that would cover one spelling of it. These cover the class.
+
+**A gate that needs two directories** (`gate_directory_variants`). The plan
+gated a stylesheet on `import spacious_site.settings` and
+`spacious_site/core/static/.../styles.css` in one command: the first
+resolves only inside `spacious_site/`, the second only from the root. The
+agent ran the corrected form itself, had nowhere to put the finding, and
+wrote a `spacious_site/__init__.py` that satisfied the gate and broke test
+discovery. The corrected form is now derived: `cd D && <gate>` with paths
+under D shortened. **Changing directory alone would not have fixed it.**
+Offered only when the failure NAMES something absent from the root and
+present under a directory holding the step's own files, and believed only
+if it passes. Never for a suite, which passes in a subdirectory by running
+fewer tests, and never when the missing file is one the plan promised at
+the root.
+
+**A scoped pass is not the suite passing** (`widened_suite`,
+`pipeline._failing_unscoped_suite`). `manage.py test core` was green while
+`manage.py test` was not. When BulkTest's plan-declared gate is the
+project's ordinary runner plus a scope, the unscoped form runs too, and a
+failure goes to the usual fix attempt. Another runner is never substituted
+(import roots differ), so `python -m unittest test_x.py` against a pytest
+base is NOT widened. Failures only in test files this run did not write are
+logged and do not convict. Replayed on ten archived projects: one flagged,
+the incident.
+
+**No tests then, no tests now** (`GateLedger`, `_only_says_no_tests`).
+Measured 2026-12-30: `npm run build && npm test` was recorded green while no
+test existed, because the script passed `--passWithNoTests`. The next step
+dropped the flag, the command exited 1 on `No test files found`, and the
+wave was rolled back as a REGRESSION. A failing empty collection is not a
+regression when every pass the ledger observed was empty too. One pass that
+ran a test restores the ordinary rule, so deleting tests is still caught.
+
+**An unused export breaks nothing** (`run_dependency_check`). It is true of
+every file loaded by location, and the exclusion list has no end. It now
+earns a model call only when the plan named the consumer (`imported_by`);
+otherwise it is logged. The cost: a component the plan never said to mount,
+and nobody mounted, is noted rather than repaired.
 
 ### Key Subsystems
 

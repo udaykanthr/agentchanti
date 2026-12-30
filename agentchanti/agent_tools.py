@@ -776,6 +776,23 @@ def _truncate(text: str, limit: int, what: str = "output") -> str:
               f" of {len(text)} total]")
 
 
+def _truncate_output(text: str, limit: int) -> str:
+    """Cap command output, keeping both ends.
+
+    A traceback names the exception on its last line and a test runner
+    prints its tally there, so keeping only the start dropped the one part
+    that says what went wrong. Measured 2026-12-29: a 29,256-character
+    vitest failure reached the model as its first 8,000.
+    """
+    if len(text) <= limit:
+        return text
+    head = limit // 4
+    return (text[:head]
+            + f"\n... [output truncated at {limit} chars of {len(text)} "
+              f"total; the middle is omitted] ...\n"
+            + text[-(limit - head):])
+
+
 class AgentTools:
     """Executable tool set scoped to one project root.
 
@@ -1410,7 +1427,8 @@ class AgentTools:
             # Arm the shadow guard for whatever this install was after.
             self._failed_installs |= parse_failed_install_targets(command)
         status = "exit: success" if success else "exit: FAILED"
-        body = _truncate(output or "(no output)", _MAX_CMD_OUTPUT_CHARS)
+        body = _truncate_output(output or "(no output)",
+                                _MAX_CMD_OUTPUT_CHARS)
         # "exit: FAILED" reads identically whether an assertion failed or
         # the runner never found a test to run. Say which.
         #

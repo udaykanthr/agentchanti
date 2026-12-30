@@ -137,6 +137,32 @@ def is_abnormal_exit(code: int | None) -> bool:
     return code >= _NTSTATUS_FAILURE_BASE
 
 
+# A runner counting at least one test. Deliberately not agent_tools'
+# `_RAN_SOMETHING_RE`, which accepts any tick or "ok": `vite build` prints
+# "✓ built in 80ms" right above "No test files found".
+_TEST_COUNT_RE = re.compile(
+    r"\b[1-9]\d*\s+(?:tests?\b|pass(?:ed|ing)\b|specs?\b|examples?\b)"
+    r"|\btests?:?\s+[1-9]"
+    r"|^ok\s+\S+\s+(?:[\d.]+s|\(cached\))", re.IGNORECASE | re.MULTILINE)
+
+
+def _only_says_no_tests(out: str | None) -> bool:
+    """True when *out* reports an empty collection and nothing else.
+
+    "No tests" is a verdict in neither direction, and which way it exits is
+    a runner flag. Measured 2026-12-30: `npm run build && npm test` passed
+    before any test existed because the script said `--passWithNoTests`; the
+    next step dropped the flag, the same command exited 1 with `No test
+    files found`, and a correct wave was rolled back and the run failed.
+    A command that also ran tests, or reported a failure, has said more.
+    """
+    from .evidence import empty_suite_reason
+    from .gate_directory import reports_a_failure
+    return bool(empty_suite_reason(out or "")
+                and not reports_a_failure(out or "")
+                and not _TEST_COUNT_RE.search(out or ""))
+
+
 class GateLedger:
     """Acceptance commands that have passed at least once this run.
 
@@ -148,6 +174,9 @@ class GateLedger:
     def __init__(self) -> None:
         self._gates: dict[str, str] = {}  # cmd -> step label
         self._last_output: dict[str, str] = {}  # cmd -> output of its last run
+        # cmd -> did any observed pass actually run a test? Absent until a
+        # pass has been observed here.
+        self._pass_ran_tests: dict[str, bool] = {}
         self._lock = Lock()
 
     def record(self, cmd: str, step_label: str = "") -> None:
@@ -184,6 +213,7 @@ class GateLedger:
         with self._lock:
             self._gates.clear()
             self._last_output.clear()
+            self._pass_ran_tests.clear()
 
     def _sample_gate(self, executor, cmd: str,
                      timeout: int) -> tuple[str, str, int | None]:
@@ -193,6 +223,8 @@ class GateLedger:
         ``"crash"``   — the process died, so it reported no verdict at all.
         ``"harness"`` — the command could not launch (env/cwd), likewise
                         no verdict about the code.
+        ``"empty"``   — it failed because there are no tests, and it had
+                        only ever passed for the same reason.
         ``"fail"``    — the code under test genuinely failed the check.
         """
         ok, out = executor.run_command(cmd, timeout=timeout)
@@ -202,12 +234,20 @@ class GateLedger:
         # zero test files exits 0, and only its output says so.
         with self._lock:
             self._last_output[cmd] = out or ""
+        no_tests = _only_says_no_tests(out)
         if ok:
+            with self._lock:
+                self._pass_ran_tests[cmd] = (
+                    self._pass_ran_tests.get(cmd, False) or not no_tests)
             return "pass", out, exit_code
         if is_abnormal_exit(exit_code):
             return "crash", out, exit_code
         if _is_harness_error(out):
             return "harness", out, exit_code
+        with self._lock:
+            never_tested = self._pass_ran_tests.get(cmd) is False
+        if no_tests and never_tested:
+            return "empty", out, exit_code
         return "fail", out, exit_code
 
     def _confirmed_failure(self, executor, cmd: str, label: str,
@@ -252,6 +292,13 @@ class GateLedger:
                     "[GateLedger] gate no longer launches — harness/env "
                     "error, treating as inconclusive rather than a "
                     "regression (%s): %s", label or "?", cmd)
+                return None
+
+            if verdict == "empty":
+                _logger.warning(
+                    "[GateLedger] gate finds no tests, exactly as when it "
+                    "passed — nothing it had checked has changed, so this is "
+                    "not a regression (%s): %s", label or "?", cmd)
                 return None
 
             if verdict == "crash":

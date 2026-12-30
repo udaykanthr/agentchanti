@@ -1826,6 +1826,23 @@ class Executor:
                 f"the project that is there to re-creating it. Clearing "
                 f"build output (node_modules, dist, build) is still allowed.")
 
+        # A scaffolder refuses a directory that already holds files, and the
+        # run's root always holds ours. Its own way past that is a flag that
+        # deletes them, so stage it where possible and refuse it otherwise.
+        from . import scaffold
+        _root = cwd or os.getcwd()
+        if not background:
+            _staged = scaffold.run_staged(
+                self, cmd, _root, env=env, timeout=timeout)
+            if _staged is not None:
+                return _staged
+        _wipes = scaffold.overwrite_reason(cmd, _root)
+        if _wipes is not None:
+            log.warning("[Executor] REFUSED destructive scaffold: %s", _wipes)
+            return False, (
+                f"ERROR: refused to run this command. {_wipes}. Edit the "
+                f"files that are there, or scaffold into a new directory.")
+
         # After the destructive screen, deliberately: a tool gate's payload
         # is the most capable thing in the system, and routing it before
         # that check would let it round the one seam the check sits on.

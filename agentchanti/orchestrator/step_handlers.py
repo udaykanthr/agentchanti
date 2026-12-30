@@ -2596,7 +2596,9 @@ def _handle_cmd_step(step_text: str, executor: Executor,
             max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
             verify_cmd=reverifiable_cmd(cmd),
             escalation_client=getattr(llm_client, "escalation_client",
-                                      None))
+                                      None),
+            required_files=set(getattr(plan_step, "target_files", None)
+                               or ()))
         if recovered:
             log.info(f"Step {step_idx+1}: Agent loop recovered failed "
                      f"command: {info[:200]}")
@@ -4412,6 +4414,21 @@ def _gate_on_declared_verify(success: bool, error_info: str, plan_step,
         return success, error_info
     display.step_info(step_idx, f"Step gate: {cmd}")
     ok, out = executor.run_command(cmd, timeout=300)
+    if not ok:
+        # Before a recovery is spent on it: was the gate only looking in
+        # the wrong directory? See gate_directory.
+        from .gate_directory import gate_directory_variants
+        from .gate_integrity import record_gate_repair
+        _targets = getattr(plan_step, "target_files", None) or []
+        for _why, _variant in gate_directory_variants(
+                cmd, out or "", _targets,
+                planned=getattr(memory, "_plan_declared_files", None)
+                or _targets):
+            _v_ok, _v_out = executor.run_command(_variant, timeout=300)
+            if _v_ok:
+                record_gate_repair(cmd, _variant, _why)
+                ok, out, cmd = True, _v_out, _variant
+                break
     # A gate that collected NOTHING has proved nothing, whatever it exited
     # with. unittest only gained a non-zero status for a zero-test run in
     # CPython 3.12, so below that a step whose discovery quietly broke

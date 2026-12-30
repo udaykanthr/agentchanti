@@ -624,8 +624,8 @@ def record_gate_repair(original: str, repaired: str, reason: str) -> None:
     with _repairs_lock:
         _repairs[original] = repaired
     _logger.warning(
-        "[GateIntegrity] gate repaired (%s) — the ORIGINAL form can never "
-        "pass on this platform:\n  original: %s\n  repaired: %s",
+        "[GateIntegrity] gate repaired (%s) — the ORIGINAL form cannot "
+        "pass as written:\n  original: %s\n  repaired: %s",
         reason, original, repaired)
 
 
