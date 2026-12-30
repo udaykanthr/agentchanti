@@ -6,6 +6,18 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+### Changed
+
+- **The undo is kept outside the project.** Snapshots for `agentchanti
+  --restore` now live in `~/.agentchanti/projects/<name>-<id>/` instead of
+  `.agentchanti/snapshots/`, so a command that empties the project folder
+  no longer removes the undo with it. The copies `--restore` makes of files
+  it overwrites moved too, and an MCP server's captured state is copied
+  there as well. The newest 10 snapshots per project are kept. Older
+  in-project snapshots are still found and restored. Moving or renaming a
+  project folder means `--restore` no longer finds its snapshots; the
+  message says where it looked.
+
 ### Fixed
 
 - **Recovery no longer finishes a step whose planned files are missing.**

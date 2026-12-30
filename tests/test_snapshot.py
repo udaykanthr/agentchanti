@@ -19,11 +19,12 @@ Guards decide what is allowed to happen. This decides what can be undone.
 import json
 import os
 import shutil
+from pathlib import Path
 
 from agentchanti import snapshot
 from agentchanti.snapshot import (
     MANIFEST_NAME,
-    SNAPSHOT_ROOT,
+    project_data_dir,
     latest_snapshot,
     restore_snapshot,
     take_snapshot,
@@ -169,7 +170,8 @@ class TestLatest:
         _project(root)
         first = take_snapshot(root)
         # a second snapshot taken later in the same second still sorts last
-        second = os.path.join(root, SNAPSHOT_ROOT, "29990101_000000")
+        second = os.path.join(project_data_dir(root), "snapshots",
+                              "29990101_000000")
         os.makedirs(second)
         with open(os.path.join(second, MANIFEST_NAME), "w") as fh:
             json.dump({"files": []}, fh)
@@ -211,7 +213,7 @@ class TestRestoreKeepsWhatItOverwrites:
         assert ok
         assert (root / "check.py").read_text(encoding="utf-8") == "original\n"
 
-        kept = root / snapshot.PRE_RESTORE_ROOT
+        kept = Path(snapshot.project_data_dir(str(root))) / "pre-restore"
         copies = [p for p in kept.rglob("check.py")]
         assert len(copies) == 1
         assert copies[0].read_text(encoding="utf-8") == "an afternoon of work\n"
@@ -223,15 +225,15 @@ class TestRestoreKeepsWhatItOverwrites:
         assert ok
         assert "check.py" in detail
         assert "had changed" in detail
-        assert snapshot.PRE_RESTORE_ROOT.replace("\\", "/") in detail.replace(
-            "\\", "/")
+        assert os.path.join(snapshot.project_data_dir(str(root)),
+                            "pre-restore") in detail
 
     def test_only_the_files_that_differ_are_copied(self, tmp_path):
         """An ordinary restore must write nothing extra."""
         root = self._project(tmp_path)
         (root / "check.py").write_text("newer\n", encoding="utf-8")
         snapshot.restore_snapshot(str(root))
-        kept = root / snapshot.PRE_RESTORE_ROOT
+        kept = Path(snapshot.project_data_dir(str(root))) / "pre-restore"
         names = sorted(p.name for p in kept.rglob("*") if p.is_file())
         assert names == ["check.py", snapshot.MANIFEST_NAME]
 
@@ -240,7 +242,8 @@ class TestRestoreKeepsWhatItOverwrites:
         ok, detail = snapshot.restore_snapshot(str(root))
         assert ok
         assert "had changed" not in detail
-        assert not (root / snapshot.PRE_RESTORE_ROOT).exists()
+        assert not os.path.exists(os.path.join(
+            snapshot.project_data_dir(str(root)), "pre-restore"))
 
     def test_the_copy_does_not_become_the_latest_snapshot(self, tmp_path):
         """Otherwise the next `--restore` would undo the undo.
@@ -262,3 +265,112 @@ class TestRestoreKeepsWhatItOverwrites:
         (root / "added_by_the_run.py").write_text("new\n", encoding="utf-8")
         snapshot.restore_snapshot(str(root))
         assert (root / "added_by_the_run.py").is_file()
+
+
+# ─── the undo must survive the folder it protects being emptied ──────
+
+
+class TestTheUndoLivesOutsideTheProject:
+    """Measured 2026-12-29: `npm create vite@latest . --overwrite` empties
+    the folder it is given, keeping only `.git`. The snapshot sat in
+    `.agentchanti/` inside it, so one command removed the user's files and
+    the means of getting them back.
+    """
+
+    def _root(self, tmp_path, name="app"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "main.py").write_text("original\n", encoding="utf-8")
+        return root
+
+    def test_emptying_the_folder_can_be_undone(self, tmp_path):
+        root = self._root(tmp_path)
+        assert take_snapshot(str(root))
+        for item in list(root.iterdir()):
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+
+        ok, detail = restore_snapshot(str(root))
+        assert ok, detail
+        assert (root / "main.py").read_text(encoding="utf-8") == "original\n"
+
+    def test_nothing_is_written_into_the_project(self, tmp_path):
+        root = self._root(tmp_path)
+        take_snapshot(str(root))
+        (root / "main.py").write_text("newer\n", encoding="utf-8")
+        restore_snapshot(str(root))
+        assert [p.name for p in root.iterdir()] == ["main.py"]
+
+    def test_two_projects_of_one_name_do_not_share_an_undo(self, tmp_path):
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        one = self._root(tmp_path / "a")
+        two = self._root(tmp_path / "b")
+        assert take_snapshot(str(one))
+        assert latest_snapshot(str(two)) is None
+
+    def _legacy(self, root, stamp):
+        old = root / snapshot.LEGACY_SNAPSHOT_ROOT / stamp
+        old.mkdir(parents=True)
+        (old / "main.py").write_text(f"from {stamp}\n", encoding="utf-8")
+        (old / MANIFEST_NAME).write_text(
+            json.dumps({"files": ["main.py"]}), encoding="utf-8")
+        return old
+
+    def test_a_snapshot_from_an_earlier_version_still_restores(self, tmp_path):
+        root = self._root(tmp_path)
+        self._legacy(root, "20260101_000000")
+        ok, detail = restore_snapshot(str(root))
+        assert ok, detail
+        assert "from 20260101" in (root / "main.py").read_text(
+            encoding="utf-8")
+
+    def test_the_newest_wins_wherever_it_is(self, tmp_path):
+        root = self._root(tmp_path)
+        self._legacy(root, "20200101_000000")
+        new = take_snapshot(str(root))
+        assert latest_snapshot(str(root)) == new
+        future = self._legacy(root, "29990101_000000")
+        assert latest_snapshot(str(root)) == str(future)
+
+    def test_an_unwritable_home_falls_back_into_the_project(
+            self, tmp_path, monkeypatch):
+        root = self._root(tmp_path)
+        blocker = tmp_path / "a-file"
+        blocker.write_text("", encoding="utf-8")
+        monkeypatch.setattr(snapshot, "project_data_dir",
+                            lambda _root=".": str(blocker / "x"))
+        dest = take_snapshot(str(root))
+        assert dest and dest.startswith(
+            str(root / snapshot.LEGACY_SNAPSHOT_ROOT))
+        assert restore_snapshot(str(root))[0]
+
+    def test_a_copy_that_fails_part_way_leaves_nothing_behind(
+            self, tmp_path, monkeypatch):
+        root = self._root(tmp_path)
+
+        def full(*_a, **_k):
+            raise OSError("disk full")
+        monkeypatch.setattr(snapshot.shutil, "copy2", full)
+        assert take_snapshot(str(root)) is None
+        assert latest_snapshot(str(root)) is None
+        base = os.path.join(project_data_dir(str(root)), "snapshots")
+        assert os.listdir(base) == []
+
+    def test_only_the_newest_are_kept(self, tmp_path):
+        root = self._root(tmp_path)
+        base = Path(project_data_dir(str(root))) / "snapshots"
+        for n in range(snapshot.MAX_SNAPSHOTS + 3):
+            old = base / f"20200101_0000{n:02d}"
+            old.mkdir(parents=True)
+            (old / MANIFEST_NAME).write_text('{"files": []}',
+                                             encoding="utf-8")
+        new = take_snapshot(str(root))
+        left = sorted(p.name for p in base.iterdir())
+        assert len(left) == snapshot.MAX_SNAPSHOTS
+        assert left[-1] == os.path.basename(new)
+        assert "20200101_000000" not in left
+
+    def test_the_failure_says_where_it_looked(self, tmp_path):
+        ok, detail = restore_snapshot(str(tmp_path))
+        assert not ok
+        assert project_data_dir(str(tmp_path)) in detail

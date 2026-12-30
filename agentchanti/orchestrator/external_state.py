@@ -34,7 +34,9 @@ thing. The operator — who knows the system — declares the pair, in the same
                       bpy.ops.wm.open_mainfile(filepath=r\\"{path}\\")"}'
 
 `{path}` is substituted with a run-specific file under
-`.agentchanti/external/<server>/`. A server that declares no pair is
+`.agentchanti/external/<server>/`, and the result is also copied outside the
+project, so emptying the folder does not take the undo with it. A server
+that declares no pair is
 **warned about once, before the first step**, because the alternative is
 silence that reads exactly like a net being present — the
 `_prompt_for_acceptance_cmds` argument, decided while it is still cheap.
@@ -51,6 +53,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 
 from . import tool_gates
 
@@ -98,6 +101,34 @@ def _path_for(server: str, root: str = ".") -> str:
     directory = os.path.join(os.path.abspath(root), EXTERNAL_ROOT, server)
     os.makedirs(directory, exist_ok=True)
     return os.path.join(directory, "pre_run_state")
+
+
+def _outside_copy(server: str, root: str = ".") -> str:
+    """Where this server's capture is mirrored, outside the project.
+
+    A mirror rather than a new `{path}`: the declared command runs in the
+    SERVER's process, and one confined to the project directory could not
+    write anywhere else. So it writes where it always has, and the copy that
+    survives the project folder being emptied is made here.
+    """
+    from ..snapshot import project_data_dir
+    return os.path.join(project_data_dir(root), "external", server,
+                        "pre_run_state")
+
+
+def _copy_state(src: str, dst: str) -> None:
+    """Replace `dst` with `src`, which may be a file or a directory."""
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    elif os.path.exists(dst):
+        os.remove(dst)
+    if not os.path.exists(src):
+        return
+    os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+    if os.path.isdir(src):
+        shutil.copytree(src, dst)
+    else:
+        shutil.copy2(src, dst)
 
 
 def _run(command: str, path: str, bridge) -> tuple[bool, str]:
@@ -159,6 +190,11 @@ def capture_all(bridge, specs, root: str = ".") -> dict[str, str]:
             ok, detail = False, f"{type(exc).__name__}: {exc}"
         if ok:
             captured[name] = path
+            try:
+                _copy_state(path, _outside_copy(name, root))
+            except OSError as exc:
+                log.warning("[External] captured %r state, but could not "
+                            "keep a copy outside the project: %s", name, exc)
             log.info("[External] captured %r state before the run — "
                      "restore it with `agentchanti --restore`", name)
         else:
@@ -209,6 +245,12 @@ def restore_all(bridge, specs,
             continue
         _capture, restore = pair
         path = _path_for(name, root)
+        if not os.path.exists(path):
+            try:
+                _copy_state(_outside_copy(name, root), path)
+            except OSError as exc:
+                log.warning("[External] could not bring back the saved copy "
+                            "of %r state: %s", name, exc)
         if not os.path.exists(path):
             rows.append((name, False,
                          f"nothing was captured for {name!r} "

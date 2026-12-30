@@ -129,6 +129,10 @@ The project is copied **before** the first agent reads anything, and
 agentchanti --restore     # needs no config, provider or API key
 ```
 
+Copies live in `~/.agentchanti/projects/`, outside the project, so a command
+that empties the folder cannot take the undo with it. They hold everything
+your project does, `.env` included. The newest 10 are kept per project.
+
 Restore is additive — it never deletes what the run added. Build output and
 dependency trees (`node_modules`, `.venv`, `.next`, `dist`) are skipped, and a
 tree past the size bounds is refused outright rather than half-copied, because

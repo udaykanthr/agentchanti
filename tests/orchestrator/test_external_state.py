@@ -25,6 +25,7 @@ restoring a crashing app is the wrong answer.
 """
 import json
 import os
+import shutil
 
 import pytest
 
@@ -235,3 +236,38 @@ class TestItIsWiredAndNeverAutomatic:
             "snapshot": _pair()}]})
         assert problems == []
         assert ext.declared_snapshot(specs[0]) is not None
+
+
+@pytest.mark.parametrize("as_directory", [False, True])
+def test_a_capture_survives_the_project_folder_being_emptied(
+        tmp_path, monkeypatch, as_directory):
+    """The server still writes inside the project, because one confined to it
+    could write nowhere else; the copy outside is what survives."""
+    root = tmp_path / "app"
+    root.mkdir()
+    state = root / ext.EXTERNAL_ROOT / "b" / "pre_run_state"
+    seen = []
+
+    def run(command, path, bridge):
+        if "capture" in command:
+            target = state
+            if as_directory:
+                state.mkdir()
+                target = state / "part"
+            target.write_text("scene", encoding="utf-8")
+        else:
+            source = state / "part" if as_directory else state
+            seen.append((path, source.read_text(encoding="utf-8")))
+        return True, "exit: success"
+
+    monkeypatch.setattr(ext, "_run", run)
+
+    class Spec:
+        name = "b"
+        snapshot = {"capture": "capture {path}", "restore": "restore {path}"}
+
+    assert ext.capture_all(object(), {"b": Spec()}, root=str(root))
+    shutil.rmtree(root / ".agentchanti")
+    rows = ext.restore_all(object(), {"b": Spec()}, root=str(root))
+    assert rows[0][1] is True, rows
+    assert seen == [(str(state), "scene")]

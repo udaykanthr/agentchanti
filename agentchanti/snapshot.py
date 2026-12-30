@@ -26,6 +26,15 @@ git, on the model behaving, or on any check correctly identifying a
 dangerous command in advance. Guards decide what is allowed to happen;
 this decides what can be undone.
 
+WHERE IT LIVES
+
+Outside the project, in ``~/.agentchanti/projects/<name>-<id>/``. It used
+to sit in ``.agentchanti/snapshots/``, inside the tree it protects.
+Measured 2026-12-29: ``npm create vite@latest . --overwrite`` empties the
+folder it is given and keeps only ``.git``, so one command removed both
+the user's files and the means of getting them back. Snapshots taken by
+earlier versions are still found and restored from the old place.
+
 WHAT IT DOES NOT DO
 
 It is not a backup system. It copies the project's own files and skips
@@ -38,21 +47,32 @@ worse than an honest refusal, and the log says which bound was hit.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import time
 
 from .cli_display import log
 from .project_scanner import SKIP_DIRS
 
-SNAPSHOT_ROOT = os.path.join(".agentchanti", "snapshots")
 MANIFEST_NAME = "manifest.json"
+_SNAPSHOTS = "snapshots"
 
-# Deliberately NOT under SNAPSHOT_ROOT: `latest_snapshot` sorts that
+# Deliberately NOT inside `snapshots`: `latest_snapshot` sorts that
 # directory's names and would pick a `pre-restore` entry as the newest,
 # so the next `--restore` would undo the undo instead of repeating it.
-PRE_RESTORE_ROOT = os.path.join(".agentchanti", "pre-restore")
+_PRE_RESTORE = "pre-restore"
+
+# Where earlier versions kept snapshots. Still read, and the fallback when
+# the home directory cannot be written.
+LEGACY_SNAPSHOT_ROOT = os.path.join(".agentchanti", _SNAPSHOTS)
+LEGACY_PRE_RESTORE_ROOT = os.path.join(".agentchanti", _PRE_RESTORE)
+
+# Kept per project. Inside the project they went when the project did; out
+# of sight in the home directory they would only ever accumulate.
+MAX_SNAPSHOTS = 10
 
 # Never copied: reproducible, large, or ours.
 _SKIP_DIRS = frozenset(SKIP_DIRS) | {".agentchanti", ".git"}
@@ -61,6 +81,86 @@ _SKIP_DIRS = frozenset(SKIP_DIRS) | {".agentchanti", ".git"}
 # copying it would cost more than the run it protects.
 MAX_FILES = 4000
 MAX_BYTES = 200 * 1024 * 1024
+
+
+def project_data_dir(root: str = ".") -> str:
+    """This project's own directory under the user's home. Not created.
+
+    Keyed by the resolved path, so two projects called ``my-app`` never
+    share an undo. A project that is moved gets a new key; `--restore` says
+    where it looked, so the old copies can still be found by hand.
+    """
+    real = os.path.realpath(root)
+    key = hashlib.sha1(
+        os.path.normcase(real).encode("utf-8", "replace")).hexdigest()[:12]
+    name = re.sub(r"[^\w.-]+", "_", os.path.basename(real))[:40] or "root"
+    return os.path.join(os.path.expanduser("~"), ".agentchanti",
+                        "projects", f"{name}-{key}")
+
+
+def _make_private(path: str) -> None:
+    """Create a directory only its owner can read.
+
+    A project copy holds whatever the project does, `.env` included, and a
+    home directory is often more widely readable than people assume. The
+    mode is ignored on Windows, where a profile is already private.
+    """
+    os.makedirs(path, mode=0o700, exist_ok=True)
+
+
+def _copy_files(root: str, dest: str, files: list, extra: dict) -> None:
+    """Copy `files` from `root` into `dest`, manifest last.
+
+    The manifest is what marks a copy as complete, so a copy that fails
+    part-way is removed and never has one. Raises OSError.
+    """
+    _make_private(os.path.dirname(dest))
+    existed = os.path.isdir(dest)
+    try:
+        os.makedirs(dest, exist_ok=True)
+        for rel in files:
+            dst = os.path.join(dest, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst) or dest, exist_ok=True)
+            shutil.copy2(os.path.join(root, *rel.split("/")), dst)
+        with open(os.path.join(dest, MANIFEST_NAME), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"files": files, "taken": time.time(), **extra}, fh)
+    except OSError:
+        if not existed:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def _copy_out(root: str, kind: str, legacy: str, files: list,
+              extra: dict) -> str:
+    """Copy into the home store, or into the project if that is refused.
+
+    Falling back is worth doing and worth saying: a copy inside the project
+    is weaker than one outside it and far better than none. Raises OSError
+    when neither can be written.
+    """
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    dest = os.path.join(project_data_dir(root), kind, stamp)
+    try:
+        _copy_files(root, dest, files, extra)
+        return dest
+    except OSError as exc:
+        log.warning("[Preserve] could not write to %s (%s) — keeping the "
+                    "copy inside the project instead, where a command that "
+                    "empties the folder would remove it too", dest, exc)
+    dest = os.path.join(root, legacy, stamp)
+    _copy_files(root, dest, files, extra)
+    return dest
+
+
+def _prune(base: str) -> None:
+    """Drop all but the newest `MAX_SNAPSHOTS` complete snapshots.
+
+    Only ever called on the home store and only after a new snapshot
+    succeeded, so it can never leave a project without an undo.
+    """
+    for old in _complete(base)[:-MAX_SNAPSHOTS]:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def _candidates(root: str) -> tuple[list[str], int]:
@@ -105,36 +205,38 @@ def take_snapshot(root: str = ".") -> str | None:
                     MAX_BYTES // (1024 * 1024))
         return None
 
-    dest = os.path.join(root, SNAPSHOT_ROOT, time.strftime("%Y%m%d_%H%M%S"))
     try:
-        os.makedirs(dest, exist_ok=True)
-        for rel in files:
-            src = os.path.join(root, *rel.split("/"))
-            dst = os.path.join(dest, *rel.split("/"))
-            os.makedirs(os.path.dirname(dst) or dest, exist_ok=True)
-            shutil.copy2(src, dst)
-        with open(os.path.join(dest, MANIFEST_NAME), "w",
-                  encoding="utf-8") as fh:
-            json.dump({"files": files, "bytes": total,
-                       "taken": time.time()}, fh)
+        dest = _copy_out(root, _SNAPSHOTS, LEGACY_SNAPSHOT_ROOT, files,
+                         {"bytes": total, "project": root})
     except OSError as exc:
         log.warning("[Preserve] could not preserve the project: %s", exc)
         return None
+    _prune(os.path.join(project_data_dir(root), _SNAPSHOTS))
 
-    log.info("[Preserve] preserved %d file(s) before the run — restore with "
-             "`agentchanti --restore`", len(files))
+    log.info("[Preserve] preserved %d file(s) before the run in %s — "
+             "restore with `agentchanti --restore`", len(files), dest)
     return dest
 
 
-def latest_snapshot(root: str = ".") -> str | None:
-    """The most recent snapshot directory, or None."""
-    base = os.path.join(os.path.abspath(root), SNAPSHOT_ROOT)
+def _complete(base: str) -> list[str]:
+    """Snapshot directories under `base` that finished, oldest first."""
     if not os.path.isdir(base):
-        return None
+        return []
     dirs = [os.path.join(base, d) for d in sorted(os.listdir(base))]
-    dirs = [d for d in dirs
+    return [d for d in dirs
             if os.path.isfile(os.path.join(d, MANIFEST_NAME))]
-    return dirs[-1] if dirs else None
+
+
+def latest_snapshot(root: str = ".") -> str | None:
+    """The most recent snapshot directory, or None.
+
+    Both places are read and the timestamp decides, because a project last
+    run by an earlier version has its only undo in the old one.
+    """
+    found = (_complete(os.path.join(os.path.abspath(root),
+                                    LEGACY_SNAPSHOT_ROOT))
+             + _complete(os.path.join(project_data_dir(root), _SNAPSHOTS)))
+    return max(found, key=os.path.basename) if found else None
 
 
 def _differing(root: str, snapshot: str, files: list) -> list:
@@ -188,18 +290,9 @@ def _preserve_before_restore(root: str, snapshot: str,
     """
     if not changed:
         return None
-    dest = os.path.join(root, PRE_RESTORE_ROOT, time.strftime("%Y%m%d_%H%M%S"))
     try:
-        os.makedirs(dest, exist_ok=True)
-        for rel in changed:
-            src = os.path.join(root, *rel.split("/"))
-            dst = os.path.join(dest, *rel.split("/"))
-            os.makedirs(os.path.dirname(dst) or dest, exist_ok=True)
-            shutil.copy2(src, dst)
-        with open(os.path.join(dest, MANIFEST_NAME), "w",
-                  encoding="utf-8") as fh:
-            json.dump({"files": changed, "restored_from": snapshot,
-                       "taken": time.time()}, fh)
+        return _copy_out(root, _PRE_RESTORE, LEGACY_PRE_RESTORE_ROOT,
+                         changed, {"restored_from": snapshot})
     except OSError as exc:
         # Never fails the restore: someone reaching for an undo needs it
         # more than they need this. But they are told, because a safety
@@ -208,7 +301,6 @@ def _preserve_before_restore(root: str, snapshot: str,
                     "about to be overwritten (%s) — the restore will "
                     "proceed and those edits will be lost", len(changed), exc)
         return None
-    return dest
 
 
 def restore_snapshot(root: str = ".",
@@ -229,7 +321,9 @@ def restore_snapshot(root: str = ".",
     root = os.path.abspath(root)
     snapshot = snapshot or latest_snapshot(root)
     if not snapshot:
-        return False, "no snapshot to restore from"
+        return False, ("no snapshot to restore from (looked in "
+                       f"{os.path.join(project_data_dir(root), _SNAPSHOTS)}"
+                       f" and {os.path.join(root, LEGACY_SNAPSHOT_ROOT)})")
     try:
         with open(os.path.join(snapshot, MANIFEST_NAME),
                   encoding="utf-8") as fh:
@@ -261,6 +355,6 @@ def restore_snapshot(root: str = ".",
         detail += (f" — {len(changed)} had changed since it was taken and "
                    f"were overwritten ({shown})")
         detail += (f"; the previous content is in "
-                   f"{os.path.join(PRE_RESTORE_ROOT, os.path.basename(kept))}"
+                   f"{kept}"
                    if kept else "; that content could NOT be preserved")
     return True, detail
