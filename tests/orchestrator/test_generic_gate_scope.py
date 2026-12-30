@@ -247,3 +247,55 @@ def test_a_broken_import_is_still_repaired_without_the_orphan():
     assert call.called
     assert "gone" in call.call_args[0][0]
     assert "ORPHANED" not in call.call_args[0][0]
+
+
+# ── No tests then, no tests now ───────────────────────────────────────
+
+# Copied from the run: the ticks and counts belong to the build.
+EMPTY = """
+> vite build
+
+vite v8.4.6 building client environment for production...
+transforming...
+\u2713 20 modules transformed.
+dist/index.html                   0.49 kB \u2502 gzip:  0.32 kB
+dist/assets/index-BUKvEFiA.js   221.01 kB \u2502 gzip: 69.02 kB
+
+\u2713 built in 80ms
+
+> ab_react-todo@0.0.0 test
+> vitest run src/TodoApp.test.jsx
+
+
+ RUN  v5.1.2 C:/Temp/ab_react-todo
+
+No test files found, exiting with code 1
+
+filter: src/TodoApp.test.jsx
+include: **/*.{test,spec}.?(c|m)[jt]s?(x)
+exclude:  **/node_modules/**, **/.git/**"""
+RAN = " Test Files  1 passed (1)\n      Tests  3 passed (3)"
+BROKEN = " FAIL  src/a.test.jsx > adds\n Tests  1 failed (1)"
+
+
+@pytest.mark.parametrize("passes, failure, regressed", [
+    ([EMPTY], EMPTY, False),            # the incident
+    ([EMPTY], "error during build", True),
+    ([EMPTY], BROKEN, True),
+    ([EMPTY, RAN], EMPTY, True),        # the tests were deleted
+    ([RAN], EMPTY, True),
+    ([], EMPTY, True),                  # nothing known about the pass
+    # Go says this of every package without tests, beside a real failure.
+    (["?  x/cmd [no test files]"],
+     "?  x/cmd [no test files]\n--- FAIL: TestAdd\nFAIL  x/store", True),
+])
+def test_an_empty_suite_is_a_regression_only_if_it_once_ran(
+        passes, failure, regressed):
+    from agentchanti.orchestrator.wave_snapshots import GateLedger
+    ledger, ex = GateLedger(), MagicMock()
+    ledger.record("npm run build && npm test", "3.1")
+    for out in passes:
+        ex.last_exit_code, ex.run_command.return_value = 0, (True, out)
+        assert ledger.recheck(ex) == []
+    ex.last_exit_code, ex.run_command.return_value = 1, (False, failure)
+    assert bool(ledger.recheck(ex)) is regressed

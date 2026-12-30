@@ -2094,6 +2094,14 @@ base is NOT widened. Failures only in test files this run did not write are
 logged and do not convict. Replayed on ten archived projects: one flagged,
 the incident.
 
+**No tests then, no tests now** (`GateLedger`, `_only_says_no_tests`).
+Measured 2026-12-30: `npm run build && npm test` was recorded green while no
+test existed, because the script passed `--passWithNoTests`. The next step
+dropped the flag, the command exited 1 on `No test files found`, and the
+wave was rolled back as a REGRESSION. A failing empty collection is not a
+regression when every pass the ledger observed was empty too. One pass that
+ran a test restores the ordinary rule, so deleting tests is still caught.
+
 **An unused export breaks nothing** (`run_dependency_check`). It is true of
 every file loaded by location, and the exclusion list has no end. It now
 earns a model call only when the plan named the consumer (`imported_by`);

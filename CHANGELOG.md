@@ -31,6 +31,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A passing check on some tests no longer stands for all of them.** After
   the plan's own test command passes, the project's whole suite runs too.
   Failures in tests the run did not write are reported, not held against it.
+- **"No tests found" is not a regression when there never were any.** A
+  test command that passed before any test existed, then failed for the
+  same reason, rolled back correct work and ended the run.
 - **Unused code no longer costs a model call.** A new file nothing imports
   is repaired only when the plan named the file that should import it.
 
