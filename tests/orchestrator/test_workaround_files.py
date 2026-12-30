@@ -72,7 +72,7 @@ def test_the_repair_is_kept_and_the_check_set_aside(run):
     assert ledger.set_aside_gates() == {GATE: ("1.1", [STRAY])}
     assert list(ledger.gates()) == [OTHER]
     # The repaired tree is what a later rollback returns to.
-    write("app.py", "VALUE = 2\n")
+    write("app.py", "VALUE = 1000  # another size: .pyc is keyed on it\n")
     assert not enforce(snaps)
     assert not os.path.exists(STRAY)
     assert open("app.py").read() == "VALUE = 1\n"
@@ -107,7 +107,7 @@ def _drop_stray(extra=None):
     # The repair changed how tests are found.
     ({"files": {"setup.cfg": "[x]\n"}}, ("setup.cfg", "[y]\n")),
     # The suite is still red without it.
-    ({}, ("app.py", "VALUE = 2\n")),
+    ({}, ("app.py", "VALUE = 1000  # another size\n")),
     # The suite does not care about the file.
     ({"files": {"test_app.py": TEST.replace(
         "self.assertFalse(os.path.exists(", "self.assertTrue(bool(")}}, None),
