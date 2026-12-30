@@ -58,6 +58,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   by the next integrity check, and a working project could be reported as
   failed. On Windows, restoring an edited contract also changed its line
   endings, with the same result. Both now restore the exact original.
+- **A generated Django contract with half its setup now runs.** One that
+  called `django.setup()` itself was assumed to be complete, could not find
+  the project one folder down, and judged nothing.
 - **More test commands are recognised as test suites:** `manage.py test`,
   Maven, Gradle, `make test`, `dotnet test`, `swift test`, `node --test`
   and `ctest`.

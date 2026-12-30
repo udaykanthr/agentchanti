@@ -880,6 +880,12 @@ passed and the ninth hit `NoReverseMatch: 'password_reset_confirm'`, a
 reset email linking to a route nobody wrote, so the page returned a 500
 for any registered address. Every gate and external probe had passed.
 
+**Half a setup is not a setup.** `_with_django_setup` skipped any contract
+that called `django.setup()` itself. Measured 2026-12-30: one did that with no
+path to the project one folder down and no test database, so it never
+imported and a working site had no independent evidence. Only a contract that
+also builds its test environment is left alone now.
+
 **The restore has to know which bytes are the contract.** Measured
 2026-12-30, two django-webapp runs: a repair crashed, the original was
 written back, but `_SEED_BYTES` kept the repair, so the next

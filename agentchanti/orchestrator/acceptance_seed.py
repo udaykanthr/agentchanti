@@ -1154,12 +1154,16 @@ _DJANGO_TEST_IMPORT_RE = re.compile(
 def _with_django_setup(src: str) -> str:
     """Prepend the Django setup to a contract that needs it.
 
-    A contract doing any of this itself is left alone, which includes a
-    repair that kept the block it was shown.
+    A contract that does ALL of it is left alone, which includes a repair
+    that kept the block it was shown. Half of it does not count. Measured
+    2026-12-30: a contract naming a settings module and calling
+    `django.setup()` was skipped, never found the project one folder down,
+    and a working site ended the run with nothing independent behind it.
+    Ours runs first, so a later `django.setup()` is a harmless repeat.
     """
     if not _DJANGO_TEST_IMPORT_RE.search(src) or re.search(
-            r"django\.setup\(|settings\.configure\(|DJANGO_SETTINGS_MODULE"
-            r"|def setUpModule", src):
+            r"settings\.configure\(|def setUpModule|setup_databases\("
+            r"|DiscoverRunner|get_runner\(", src):
         return src
     import ast
     # `from __future__` has to stay the first statement.
