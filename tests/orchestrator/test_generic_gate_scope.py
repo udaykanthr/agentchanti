@@ -134,6 +134,13 @@ def test_no_other_reading_without_proof(tmp_path, cmd, out, planned):
     ("go test ./store", "go test ./...", None, ("go test ./...", None)),
     ("python app\\manage.py test core --noinput", "python manage.py test",
      None, ("python manage.py test --noinput", "app")),
+    # The interpreter's path was written for the folder the command left.
+    ("app/venv/bin/python app/manage.py test core", "python manage.py test",
+     None, (os.path.join("venv", "bin", "python") + " manage.py test", "app")),
+    ("venv/bin/python app/manage.py test core", "python manage.py test", None,
+     (os.path.join("..", "venv", "bin", "python") + " manage.py test", "app")),
+    ("$VENV/bin/python app/manage.py test core", "python manage.py test",
+     None, ("$VENV/bin/python manage.py test", "app")),
     ("cd app && python manage.py test core", "python manage.py test", None,
      ("python manage.py test", "app")),
     # Already the whole suite.
@@ -191,6 +198,17 @@ def test_a_scoped_pass_does_not_hide_a_broken_suite(project, monkeypatch):
 def test_the_scoped_verdict_stands(project, monkeypatch, extra):
     ok, calls = _bulk(project, monkeypatch, {
         "pkg/test_new.py": "def test_ok(): pass\n", **extra}, SCOPED)
+    assert ok and calls == []
+
+
+def test_a_suite_command_that_never_started_convicts_nothing(
+        project, monkeypatch):
+    from agentchanti.orchestrator import gate_directory
+    monkeypatch.setattr(
+        gate_directory, "widened_suite", lambda *a: gate_directory.WidenedSuite(
+            "python no_such_runner.py", None))
+    ok, calls = _bulk(project, monkeypatch, {
+        "pkg/test_new.py": "def test_ok(): pass\n"}, SCOPED)
     assert ok and calls == []
 
 

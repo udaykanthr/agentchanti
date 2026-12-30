@@ -2139,7 +2139,11 @@ failure goes to the usual fix attempt. Another runner is never substituted
 (import roots differ), so `python -m unittest test_x.py` against a pytest
 base is NOT widened. Failures only in test files this run did not write are
 logged and do not convict. Replayed on ten archived projects: one flagged,
-the incident.
+the incident. The first full benchmark then found this rule convicting on
+its own mistake: it moved into `site/` and kept `site\venv\Scripts\python.exe`,
+so the command never started and was read as a red suite. Paths are rewritten
+for the new folder (`_seen_from`), and a command this rule built that cannot
+start is not a verdict.
 
 **No tests then, no tests now** (`GateLedger`, `_only_says_no_tests`).
 Measured 2026-12-30: `npm run build && npm test` was recorded green while no

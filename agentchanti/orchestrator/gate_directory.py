@@ -158,6 +158,20 @@ def _program(token: str) -> str:
     return "python" if re.fullmatch(r"python[\d.]*|py", name) else name
 
 
+def _seen_from(token: str, folder: str) -> str:
+    """A relative path in a command, rewritten for running in *folder*.
+
+    Bare names are looked up on PATH, and absolute or variable paths do not
+    depend on the folder, so all of those are returned unchanged.
+    """
+    path = token.strip("\"'")
+    if (not re.search(r"[\\/]", path) or path[0] in "$%~"
+            or os.path.isabs(path) or re.match(r"[A-Za-z]:|[\\/]", path)):
+        return token
+    moved = os.path.relpath(path, folder)
+    return f'"{moved}"' if " " in moved else moved
+
+
 def widened_suite(declared: str, base: str,
                   cwd: Optional[str] = None) -> Optional[WidenedSuite]:
     """*declared* with its scoping arguments removed, or None.
@@ -168,7 +182,10 @@ def widened_suite(declared: str, base: str,
     failures the suite never had; the caller's own comments record that.
 
     A runner that is a script in a subdirectory (`python site/manage.py`)
-    is run from there, which is where a person would run it.
+    is run from there, which is where a person would run it. Paths already
+    read were written for the old folder, so they are rewritten too.
+    Measured 2026-12-30: `site\\venv\\Scripts\\python.exe site\\manage.py`
+    kept its interpreter path, could not start, and was read as a red suite.
     """
     text = " ".join((declared or "").split())
     lead = re.match(r"^cd\s+(\"[^\"]+\"|\S+)\s*&&\s*(.+)$", text)
@@ -192,7 +209,9 @@ def widened_suite(declared: str, base: str,
             i += 1
             script = re.split(r"[\\/]", tok)
             if tok.lower().endswith(".py") and len(script) > 1:
-                cwd = os.path.join(cwd or "", *script[:-1])
+                folder = os.path.join(*script[:-1])
+                kept = [_seen_from(k, folder) for k in kept]
+                cwd = os.path.join(cwd or "", folder)
                 tok = script[-1]
             kept.append(tok)
         elif tok.startswith("-"):
