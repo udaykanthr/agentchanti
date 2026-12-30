@@ -1397,7 +1397,7 @@ def _seed_c_builtin(identity: str, path: str) -> str | None:
         log.warning("[AcceptanceSeed] could not write %s: %s",
                     SEED_BASENAME, exc)
         return None
-    _remember_seed_bytes(path, _header(identity, body) + body)
+    _remember_seed_bytes(path)
     log.info("[AcceptanceSeed] installed the built-in C/C++ contract as %s — "
              "it checks that the project builds and produces a command that "
              "starts, and nothing about the task itself", SEED_BASENAME)
@@ -1446,7 +1446,7 @@ def _seed_java_builtin(identity: str, path: str) -> str | None:
         log.warning("[AcceptanceSeed] could not write %s: %s",
                     SEED_BASENAME, exc)
         return None
-    _remember_seed_bytes(path, _header(identity, body) + body)
+    _remember_seed_bytes(path)
     log.info("[AcceptanceSeed] installed the built-in Java contract as %s — "
              "it checks that the project compiles and a main method starts, "
              "and nothing about the task itself", SEED_BASENAME)
@@ -1493,7 +1493,7 @@ def _seed_rust_builtin(identity: str, path: str) -> str | None:
         log.warning("[AcceptanceSeed] could not write %s: %s",
                     SEED_BASENAME, exc)
         return None
-    _remember_seed_bytes(path, _header(identity, body) + body)
+    _remember_seed_bytes(path)
     log.info("[AcceptanceSeed] installed the built-in Rust contract as %s — "
              "it checks that the crate builds and produces a command that "
              "starts, and nothing about the task itself", SEED_BASENAME)
@@ -1545,7 +1545,7 @@ def _seed_go_builtin(identity: str, path: str) -> str | None:
         log.warning("[AcceptanceSeed] could not write %s: %s",
                     SEED_BASENAME, exc)
         return None
-    _remember_seed_bytes(path, _header(identity, body) + body)
+    _remember_seed_bytes(path)
     log.info("[AcceptanceSeed] installed the built-in Go contract as %s — it "
              "checks that the module builds and produces a command that "
              "starts, and nothing about the task itself", SEED_BASENAME)
@@ -1590,7 +1590,7 @@ def _seed_js_builtin(identity: str, path: str) -> str | None:
         log.warning("[AcceptanceSeed] could not write %s: %s",
                     SEED_BASENAME_JS, exc)
         return None
-    _remember_seed_bytes(path, _header(identity, body, comment="//") + body)
+    _remember_seed_bytes(path)
     log.info("[AcceptanceSeed] installed the built-in Node contract as %s — "
              "it checks that the project builds and emits a real page, and "
              "nothing about the task itself", SEED_BASENAME_JS)
@@ -2033,7 +2033,7 @@ def seed_acceptance_tests(task: str, root: str, llm_client,
     except OSError as exc:
         log.warning("[AcceptanceSeed] could not write %s: %s", path, exc)
         return None
-    _remember_seed_bytes(path, _header(identity, body) + body)
+    _remember_seed_bytes(path)
 
     log.info("[AcceptanceSeed] wrote %s from the task text, before any step "
              "ran — it counts as independent evidence for exactly as long "
@@ -2267,8 +2267,18 @@ def reset_contract_repairs() -> None:
 _SEED_BYTES: dict = {}
 
 
-def _remember_seed_bytes(path: str, text: str) -> None:
-    _SEED_BYTES[path] = text
+def _remember_seed_bytes(path: str) -> None:
+    """Remember *path* as it is on disk, which is what evidence hashes.
+
+    Read back rather than taken from the caller: a text-mode write turns
+    `\\n` into `\\r\\n` on Windows, so restoring the string we meant to
+    write produced a file that no longer matched its own digest.
+    """
+    try:
+        with open(path, "rb") as fh:
+            _SEED_BYTES[path] = fh.read()
+    except OSError:
+        _SEED_BYTES.pop(path, None)
 
 
 def restore_seeded_contract(root: str) -> "str | None":
@@ -2306,14 +2316,14 @@ def restore_seeded_contract(root: str) -> "str | None":
             if not os.path.isfile(path):
                 current = None
             else:
-                with open(path, encoding="utf-8") as fh:
+                with open(path, "rb") as fh:
                     current = fh.read()
         except OSError:
             continue
         if current == wanted:
             continue
         try:
-            with open(path, "w", encoding="utf-8", newline="") as fh:
+            with open(path, "wb") as fh:
                 fh.write(wanted)
         except OSError as exc:
             log.warning("[AcceptanceSeed] could not restore %s: %s", base, exc)
@@ -2470,6 +2480,8 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
                 "than discovering this at the end of the run:\n%s", tail)
 
     try:
+        with open(path, "rb") as fh:
+            original_bytes = fh.read()
         with open(path, encoding="utf-8") as fh:
             original = fh.read()
     except OSError as exc:
@@ -2607,7 +2619,7 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
             return None
         # A legitimate rewrite by this module: the restore must protect the
         # repaired bytes from here on, not put the broken ones back.
-        _remember_seed_bytes(path, _header(identity, body) + body)
+        _remember_seed_bytes(path)
 
         ok_after, out_after = _run_contract(executor, root, record=final)
         if ok_after or _errors_reported(out_after) == 0:
@@ -2628,11 +2640,17 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
         # static check and then crashed ended the repair outright, which
         # threw away the most useful signal available (a fresh, specific
         # error about the attempt just made) while attempts remained.
+        #
+        # The remembered bytes go back too. Measured 2026-12-30: they stayed
+        # those of the rejected repair, the next restore check took the
+        # original for an edit and wrote the repair over it, and two Django
+        # runs lost their evidence. The original passed 8/8 on one of them.
         try:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(original)
+            with open(path, "wb") as fh:
+                fh.write(original_bytes)
         except OSError:
             pass
+        _remember_seed_bytes(path)
         # `_LAST_RUN` now describes the REPAIRED file, which is no longer the
         # one on disk. Handing that to the verdict would report a result for
         # bytes nobody can read.
