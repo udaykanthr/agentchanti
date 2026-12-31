@@ -58,6 +58,9 @@ dev = [
     "pytest>=7",
     "ruff>=0.5",
     "build>=1.0",
+    # Only the tests use it: they run generated checks on real Django sites
+    # and skip without it.
+    "django>=4.2",
 ]
 # External tools from MCP servers. An extra rather than a dependency: a run
 # that configures no server must not pay for it, and `mcp_bridge` imports

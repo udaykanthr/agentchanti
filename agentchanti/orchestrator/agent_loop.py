@@ -1198,8 +1198,10 @@ def run_agent_loop(
         from . import tool_gates
         if tool_gates.is_tool_gate(verify_cmd, getattr(tools, "_mcp", None)):
             return []
-        from .gate_directory import gate_directory_variants
-        return gate_directory_variants(
+        from .gate_directory import (gate_directory_variants,
+                                     suite_beside_its_script)
+        return suite_beside_its_script(
+            verify_cmd, result) + gate_directory_variants(
             verify_cmd, result,
             [*(required_files or ()), *(preload_files or ()), *edited_files],
             planned=(getattr(getattr(tools, "_memory", None),

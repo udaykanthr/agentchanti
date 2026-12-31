@@ -159,6 +159,43 @@ def test_the_projects_own_command_can_collect_it(tmp_path):
     assert not (tmp_path / "site1" / "db.sqlite3").exists()
 
 
+def test_a_contract_with_its_own_setup_does_not_fail_the_sites_suite(
+        tmp_path, monkeypatch):
+    # The one shape the block above cannot fix: the model wrote the setup.
+    from agentchanti.agent_tools import AgentTools
+    from agentchanti.executor import Executor
+    from agentchanti.llm.chat_types import ChatResponse, ToolCall
+    from agentchanti.orchestrator import gate_integrity
+    from agentchanti.orchestrator.agent_loop import run_agent_loop
+    _site(tmp_path)
+    own = DJANGO.replace("    def test_home", """    @classmethod
+    def setUpClass(cls):
+        from django.test.utils import setup_test_environment
+        setup_test_environment()
+        super().setUpClass()
+
+    def test_home""")
+    (tmp_path / seed.SEED_BASENAME).write_text(own)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gate_integrity, "_repairs", {})
+    gate_integrity.reset_gate_verdicts()
+    gate = "python site1/manage.py test --noinput"
+    llm = MagicMock()
+    llm.chat.side_effect = [ChatResponse(tool_calls=[ToolCall(
+        name="write_file", id="w", arguments={
+            "path": "site1/site1/tests.py",
+            "content": "from django.test import SimpleTestCase\n"
+                       "class T(SimpleTestCase):\n"
+                       "    def test_own(self): pass\n"})],
+        stop_reason="tool_calls")]
+    ok, info = run_agent_loop(
+        llm, AgentTools(project_root=str(tmp_path), executor=Executor()),
+        "write the tests", "task", verify_cmd=gate)
+    assert ok, info
+    assert gate_integrity.effective_gate(gate) == (
+        "cd site1 && python manage.py test --noinput")
+
+
 @pytest.mark.parametrize("body, hidden", [("assert 0", True), ("pass", False)])
 def test_the_sites_own_tests_are_found_from_its_folder(
         tmp_path, monkeypatch, body, hidden):

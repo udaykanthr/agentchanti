@@ -886,7 +886,9 @@ this contract. Our `setUpModule` then raised, because that command had set
 the test environment up already, and the model overrode `TEST_RUNNER` to get
 past it. Five of the site's ten tests broke and the run claimed success. Both
 archived runs with that gate hold such an override. A second setup is now
-skipped, and the runner's own is used.
+skipped, and the runner's own is used. A contract that wrote its own setup
+(1 of 24 archived) is left alone, so its clash moves the gate into the
+script's folder instead (`suite_beside_its_script`), for that error only.
 
 **Half a setup is not a setup.** `_with_django_setup` skipped any contract
 that called `django.setup()` itself. Measured 2026-12-30: one did that with no
@@ -2261,8 +2263,8 @@ arbitrary form could trigger something real. Replayed on 18 archived sites,
 it agrees with the benchmark's own probe on all 15 that have the form.
 
 This is Django-specific by necessity: creating a user and finding routes
-needs the framework. The Django tests skip where Django is not installed,
-which includes CI.
+needs the framework. The Django tests skip where Django is not installed;
+the `dev` extra installs it, so CI runs them.
 
 ### Key Subsystems
 

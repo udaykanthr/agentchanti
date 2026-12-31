@@ -262,6 +262,29 @@ def widened_suite(declared: str, base: str,
     return WidenedSuite(" ".join(kept + everything), cwd or None)
 
 
+def suite_beside_its_script(cmd: str, output: str) -> List[Tuple[str, str]]:
+    """`python site/manage.py test`, run from `site/`.
+
+    Only for one failure: the seeded contract did its own Django setup and
+    collided with the runner's. Ours steps aside, but a contract may carry
+    its own. That says nothing about the project, and the contract is run
+    separately. Any other failure stands, because from the root the command
+    may also run tests the project already had.
+    """
+    if "setup_test_environment() was already called" not in (output or ""):
+        return []
+    m = re.match(r"^\s*(\S+)\s+([\w./\\-]+)[\\/]([\w-]+\.py)(\s+[^&|;<>]*)$",
+                 cmd or "")
+    if m is None or _program(m.group(1)) != "python":
+        return []
+    folder = os.path.normpath(m.group(2))
+    if folder == ".":
+        return []
+    return [(f"suite-from-{_norm(folder)}",
+             f"cd {folder} && {_seen_from(m.group(1), folder)} "
+             f"{m.group(3)}{m.group(4)}")]
+
+
 _FAILURE_LINE_RE = re.compile(
     r"^\W*(?:FAIL(?:ED)?|ERROR)\b[: ]+(.+)$", re.MULTILINE)
 
