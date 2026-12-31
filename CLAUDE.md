@@ -2146,6 +2146,20 @@ if it passes. Never for a suite, which passes in a subdirectory by running
 fewer tests, and never when the missing file is one the plan promised at
 the root.
 
+**The correction was nearly right, and the stray file came back.** Measured
+2026-12-31: five archived django-webapp runs hold an undeclared
+`spacious_site/__init__.py`. Replaying their gates, the correction fixed 8 of
+12. The rest still imported `spacious_site.core` or opened
+`Path('spacious_site')` from inside that folder. `_written_for` now shortens
+those too (12 of 12), and drops a module prefix only when the disk shows the
+module here and no same-named package inside that owns it. A corrected gate
+that fails on the code is shown to the model with that failure, since the
+original's "no module" is what invites the file. The backstop is
+`agent_loop._without_stray_package`: `write_file` notes an `__init__.py` the
+run created and no step declared, and when a gate passes, the file is removed
+only if the gate then fails for its folder and the corrected gate passes.
+Anything else puts it back.
+
 **A scoped pass is not the suite passing** (`widened_suite`,
 `pipeline._failing_unscoped_suite`). `manage.py test core` was green while
 `manage.py test` was not. When BulkTest's plan-declared gate is the

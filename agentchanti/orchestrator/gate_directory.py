@@ -93,6 +93,37 @@ def _parents(files: Iterable[str], root: str) -> List[str]:
     return sorted(seen, key=lambda d: (d.count("/"), d))
 
 
+def _written_for(cmd: str, d: str, root: str) -> str:
+    """*cmd*, written from *root*, with its references to *d* made relative.
+
+    Three spellings. Measured 2026-12-31 over five runs that ended with a
+    stray `__init__.py`: shortening only the first left three corrected
+    checks importing `site.core` from inside `site/`, and one opening
+    `Path('site')`. They failed, and the model wrote the file instead.
+    """
+    prefix = r"[\\/]+".join(re.escape(p) for p in d.split("/"))
+    cmd = re.sub(rf"(?<![\w.\\/-])(\.[\\/]+)?{prefix}[\\/]+",
+                 lambda m: m.group(1) or "", cmd)
+    cmd = re.sub(rf"(?<=\bPath\()(['\"]){prefix}\1", r"\1.\1", cmd)
+
+    def _module(base: str, name: str) -> bool:
+        path = os.path.join(root, d, base, name)
+        return os.path.isdir(path) or os.path.isfile(path + ".py")
+
+    # `site.core` is `core` from in there, but `site.settings` is still
+    # itself when a package of the same name sits inside. Only the disk
+    # tells them apart.
+    return re.sub(
+        rf"(?<![\w.\\/-]){re.escape(d.replace('/', '.'))}\.(\w+)",
+        lambda m: (m.group(1) if _module("", m.group(1))
+                   and not _module(d, m.group(1)) else m.group(0)), cmd)
+
+
+def names_something_missing(output: str) -> bool:
+    return bool(_PY_MODULE_RE.search(output or "")
+                or _QUOTED_MISSING_RE.search(output or ""))
+
+
 def gate_directory_variants(cmd: str, output: str, files: Iterable[str],
                             planned: Iterable[str] = (),
                             root: str = ".") -> List[Tuple[str, str]]:
@@ -136,10 +167,7 @@ def gate_directory_variants(cmd: str, output: str, files: Iterable[str],
     for d in _parents(files, root):
         if not any(_exists(paths, d) for paths in missing):
             continue
-        prefix = r"[\\/]+".join(re.escape(p) for p in d.split("/"))
-        shortened = re.sub(
-            rf"(?<![\w.\\/-])(\.[\\/]+)?{prefix}[\\/]+",
-            lambda m: m.group(1) or "", cmd)
+        shortened = _written_for(cmd, d, root)
         where = f'"{d}"' if " " in d else d
         variants.append((f"run-from-{d}", f"cd {where} && {shortened}"))
     return variants

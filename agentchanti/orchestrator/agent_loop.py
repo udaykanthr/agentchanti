@@ -1224,10 +1224,24 @@ def run_agent_loop(
         the original verdict untouched.
         """
         nonlocal verify_cmd
+        from .gate_directory import names_something_missing
+        note = ""
+        moved = _directory_variants(result)
         for reason, variant in (_gate_variants(verify_cmd)
-                                + _directory_variants(result)):
+                                + moved):
             variant_result = _verify_once(variant)
             if not verify_passed(variant_result):
+                # The corrected check got as far as the code, so its failure
+                # is the useful one. The original only says it looked in the
+                # wrong folder, which invites a file that makes it pass.
+                if ((reason, variant) in moved and not note
+                        and not names_something_missing(variant_result)):
+                    note = (
+                        "\n\nThat check looks in the wrong folder, which is "
+                        "a defect in the check. Do not add files to make it "
+                        f"pass. Corrected, it is:\n{variant}\nand it fails "
+                        f"with:\n{truncate_middle(variant_result, 900)}\n"
+                        "Make the corrected check pass.")
                 continue
             record_gate_repair(verify_cmd, variant, reason)
             _logger.warning(
@@ -1240,6 +1254,60 @@ def run_agent_loop(
             # already proven incapable of passing.
             verify_cmd = variant
             return variant_result
+        return result + note
+
+    def _without_stray_package(result: str) -> str:
+        """Undo an `__init__.py` whose only job was to satisfy this gate.
+
+        Measured 2026-12-31, django-webapp: a gate imported `site.core` from
+        the repository root, the model wrote `site/__init__.py` to allow it,
+        and `manage.py test` broke three steps later, using up every turn
+        the step had for the real defect underneath.
+
+        Removed only when both are seen: without the file the gate fails
+        because it looks in the wrong folder, and the corrected gate passes.
+        Otherwise the file goes back as it was.
+        """
+        nonlocal verify_cmd
+        memory = getattr(tools, "_memory", None)
+        noted = getattr(memory, "_undeclared_packages", None)
+        if not (isinstance(noted, set) and noted and verify_passed(result)):
+            return result
+        for rel in sorted(noted):
+            noted.discard(rel)
+            path = os.path.join(
+                getattr(tools, "project_root", None) or ".", rel)
+            try:
+                with open(path, "rb") as fh:
+                    body = fh.read()
+                os.remove(path)
+            except OSError:
+                continue
+            removed = False
+            try:
+                without = _verify_once()
+                wanted = f"run-from-{os.path.dirname(rel)}"
+                for reason, variant in ([] if verify_passed(without)
+                                        else _directory_variants(without)):
+                    if reason != wanted:
+                        continue
+                    variant_result = _verify_once(variant)
+                    if verify_passed(variant_result):
+                        removed = True
+                        record_gate_repair(verify_cmd, variant, reason)
+                        verify_cmd, result = variant, variant_result
+                        break
+            finally:
+                if not removed:
+                    with open(path, "wb") as fh:
+                        fh.write(body)
+            if removed:
+                memory.delete(rel)
+                _logger.warning(
+                    "[AgentLoop] step %d: removed %s, which no step declared. "
+                    "It was only needed because the gate looked in the wrong "
+                    "folder, and the corrected gate passes without it",
+                    step_idx + 1, rel)
         return result
 
     def _run_verify() -> str:
@@ -1341,8 +1409,9 @@ def run_agent_loop(
         """
         nonlocal _dirty_since_gate, _gate_cache
         if _gate_cache is not None and not _dirty_since_gate:
+            _gate_cache = _without_stray_package(_gate_cache)
             return _gate_cache
-        _gate_cache = _run_verify()
+        _gate_cache = _without_stray_package(_run_verify())
         _dirty_since_gate = False
         return _gate_cache
 

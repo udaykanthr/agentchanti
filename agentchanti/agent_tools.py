@@ -1222,10 +1222,13 @@ class AgentTools:
         guard = self._protected_overwrite_error(rel, full, path)
         if guard is not None:
             return guard
+        rel_key = os.path.relpath(full, self.project_root).replace("\\", "/")
+        if (os.path.basename(full) == "__init__.py"
+                and os.path.dirname(rel_key) and not os.path.exists(full)):
+            self._note_new_package(rel_key)
         os.makedirs(os.path.dirname(full) or self.project_root, exist_ok=True)
         with open(full, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
-        rel_key = os.path.relpath(full, self.project_root).replace("\\", "/")
         if os.path.basename(rel_key) in _protected_basenames():
             self._created_manifests.add(rel_key)
         self._record(os.path.relpath(full, self.project_root), content)
@@ -1250,6 +1253,23 @@ class AgentTools:
                 log.warning("[AgentTools] could not remove superseded "
                             "'%s': %s", stale, exc)
         return f"OK: wrote {len(content)} chars to {path}{note}"
+
+    def _note_new_package(self, rel: str) -> None:
+        """Remember an `__init__.py` this run created and no step declared.
+
+        Kept on the memory, not here: a later attempt at the step gets a
+        new AgentTools. See `agent_loop._without_stray_package`.
+        """
+        from .paths import norm_rel_path
+        declared = getattr(self._memory, "_plan_declared_files", None)
+        if (not isinstance(declared, (set, frozenset)) or not declared
+                or rel.lower() in {norm_rel_path(str(d)).lower()
+                                   for d in declared}):
+            return
+        noted = getattr(self._memory, "_undeclared_packages", None)
+        if not isinstance(noted, set):
+            noted = self._memory._undeclared_packages = set()
+        noted.add(rel)
 
     def _protected_overwrite_error(self, rel: str, full: str,
                                    path: str) -> "str | None":
