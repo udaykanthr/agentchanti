@@ -1406,6 +1406,16 @@ check was removed. An AssertionError or a missing module is a verdict, never a
 crash. The summary says how many checks were rewritten
 (`Evidence.rewritten`). Classic diagnosis does not use this.
 
+### A Template Django Never Loads (django_lint.py `_check_template_order`)
+
+Measured 2026-12-31: a run edited its own `password_reset_email.html` five
+times over two loops while Django kept rendering admin's, because the app was
+listed after `django.contrib.admin`. The crash named a missing route, never
+the template. The lint reads INSTALLED_APPS and the installed packages from
+disk and says which app to move up. Silent when the app is not installed yet,
+when the list is not plain strings, or when TEMPLATES names the app, since a
+DIRS entry is searched first.
+
 ### Two Copies Of One Template (smoke_test.py `_any_created_copy`)
 
 Measured 2026-12-31: a run wrote `registration/password_reset_email.html` in

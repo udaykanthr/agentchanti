@@ -59,6 +59,8 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A plan check that crashes in its own setup no longer ends the run.** Its
   setup can be corrected, but everything it asserts must stay word for word,
   and it still has to pass. The summary says when this happened.
+- **A Django template hidden by Django's own copy is named, with the fix.** One
+  run edited its password-reset email five times with no effect.
 - **Two copies of a Django template no longer fail a working site.** The page
   check required both to be the one Django loads.
 - **`findstr /x` checks work on files with Unix line endings.**
