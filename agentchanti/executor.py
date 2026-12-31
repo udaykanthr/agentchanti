@@ -1418,8 +1418,9 @@ class Executor:
     _INLINE_SCRIPT_FLAGS = frozenset({'-c', '-e', '-p', '--eval', '--print'})
 
     # cmd.exe metacharacters. Their presence in a script is what turns a
-    # working command into a silently redirected one.
-    _CMD_METACHARS = ('>', '<', '|', '&', '^')
+    # working command into a silently redirected one. A newline is the worst:
+    # cmd.exe drops everything after it, and the first line alone exits 0.
+    _CMD_METACHARS = ('>', '<', '|', '&', '^', '\n')
 
     @staticmethod
     def _win_split(cmd: str) -> List[str] | None:
@@ -1918,6 +1919,19 @@ class Executor:
                         if not ok:
                             return False, "\n".join(outputs)
                     return True, "\n".join(outputs)
+            # `cd site && python -c "<several lines>"`: the script has to
+            # bypass cmd.exe, so the `cd` becomes the working directory.
+            if os.name == 'nt' and not background and '\n' in cmd.strip():
+                moved = re.match(
+                    r'\s*cd\s+(?:/d\s+)?("[^"\n]+"|[^\s&"]+)\s*&&\s*(.+)',
+                    cmd, re.DOTALL | re.IGNORECASE)
+                if moved and Executor._shell_free_argv(moved.group(2)):
+                    folder = os.path.join(cwd or os.getcwd(),
+                                          moved.group(1).strip('"'))
+                    if os.path.isdir(folder):
+                        return self._run_command_once(
+                            moved.group(2), env=env, timeout=timeout,
+                            cwd=folder)
             # Fix bash-only constructs (source → .) so /bin/sh can run them
             if os.name != 'nt':
                 cmd = Executor._rewrite_for_posix_sh(cmd)
@@ -1965,16 +1979,32 @@ class Executor:
                 # missing. Resolve it explicitly, or keep the shell.
                 resolved = shutil.which(
                     argv[0], path=run_env.get(Executor._env_path_key(run_env)))
+                if not resolved and re.search(r'[\\/]', argv[0]):
+                    resolved = shutil.which(
+                        os.path.join(cwd or os.getcwd(), argv[0]))
                 if resolved:
                     misread = [c for c in Executor._CMD_METACHARS
                                if c in argv[2]]
                     log.debug(
                         f"[Executor] Inline script — bypassing cmd.exe, "
-                        f"which would misread {' '.join(misread)} as shell "
+                        f"which would misread {misread} as shell "
                         f"syntax and swallow the output")
                     argv = [resolved] + argv[1:]
                 else:
                     argv = None
+
+            if argv is None and os.name == 'nt' and '\n' in cmd.strip():
+                # cmd.exe runs the first line and ignores the rest. Measured
+                # 2026-12-31: `python -c "from game import Game<newline>..."`
+                # exited 0 with no output, so the model kept repeating the
+                # experiment and never wrote its test file.
+                log.warning("[Executor] REFUSED multi-line command: cmd.exe "
+                            "would run only its first line")
+                return False, (
+                    "ERROR: this command was not run. It has several lines, "
+                    "and Windows cmd.exe would run only the first. Join the "
+                    "commands with `&&`, or put the script in a file and run "
+                    "that.")
 
             # Read as raw bytes and decode manually. On Windows, text=True
             # uses cp1252 by default, but most tools (Node.js, Jest, Go)

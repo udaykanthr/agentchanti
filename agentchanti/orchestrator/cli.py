@@ -14,7 +14,7 @@ from ..config import Config
 from .. import mcp_bridge as _mcp_bridge
 from ..llm.ollama import OllamaClient
 from ..llm.lm_studio import LMStudioClient
-from ..llm.base import LLMError
+from ..llm.base import LLMError, OutOfCreditError
 from ..llm import build_embed_client
 from ..llm.cancellation import install_sigint_handler
 from ..agents.planner import PlannerAgent
@@ -420,7 +420,7 @@ def _ghost_final_report(plan_steps, step_results, memory, language,
 # anything" — and an answer that differs between the monotonic-gate check
 # and the evidence verdict would be a disagreement about the same file.
 # Same resolution as `references_subproject`, for the same reason.
-from .evidence import EMPTY_SUITE_RE as _EMPTY_SUITE_RE  # noqa: E402
+from .evidence import empty_suite_reason as _empty_suite_reason  # noqa: E402
 
 
 def _gate_scope(cmd: str) -> str:
@@ -522,7 +522,7 @@ def _green_suites_contradicting(regressions) -> list[tuple[str, str]]:
         if not is_suite_gate(cmd) or cmd in failed:
             continue
         out = ledger.last_output(cmd) or ""
-        if _EMPTY_SUITE_RE.search(out):
+        if _empty_suite_reason(out):
             log.warning(
                 "[Monotonic] suite gate (%s) collected no tests, so it "
                 "cannot overrule a failing gate: %s",
@@ -1669,6 +1669,9 @@ def _main_impl():
                 _tries = getattr(llm_client, "max_retries", "?")
                 log.error("Planner produced no usable plan with model %s: %s",
                           _model, exc)
+                if isinstance(exc, OutOfCreditError):
+                    print(f"\nPlanning stopped: {exc}")
+                    sys.exit(1)
                 print(f"\nPlanning failed: no usable response from "
                       f"'{_model}' after {_tries} attempts.")
                 print(f"  Cause: {exc}")
@@ -2589,10 +2592,13 @@ def _main_impl():
     # regressions and rolled back instead of shipped.
     from .wave_snapshots import ProjectSnapshots, get_gate_ledger
     get_gate_ledger().reset()
+    from .gate_rewrite import reset_rewritten
+    reset_rewritten()
     snapshots = ProjectSnapshots(
         os.getcwd(), enabled=getattr(cfg, "WAVE_SNAPSHOTS", True))
     snapshots.start()
     snapshots.declared_files = getattr(memory, "_plan_declared_files", set())
+    memory._files_at_start = snapshots.files_at_start
 
     # Clear any lingering planning/analysis status message before execution
     # starts. Without this, "Requesting steps from planner...", "Analysing
@@ -2855,6 +2861,10 @@ def _main_impl():
                     executor, os.getcwd(), llm_client, args.task,
                     identity_task=getattr(args, "_raw_task", None),
                     pending_targets=_pending_targets,
+                    code_pending=any(
+                        getattr(_ps, "index", None) in _later
+                        and _ps.step_type == "CODE"
+                        for _ps in (plan_steps_parsed or [])),
                     declared_exports=_declared_exports)
                 if _fixed:
                     # The snapshot must learn the new bytes, or the repair
@@ -3243,6 +3253,9 @@ def _main_impl():
         _evidence = replace(_evidence, set_aside=tuple(
             f"step {_lbl or '?'} (needed {', '.join(_fs)})"
             for _lbl, _fs in _aside.values()))
+    from .gate_rewrite import rewritten_gates
+    if rewritten_gates():
+        _evidence = replace(_evidence, rewritten=len(rewritten_gates()))
     log.info(_evidence.log_line())
 
     if (pipeline_success and not _evidence.independent

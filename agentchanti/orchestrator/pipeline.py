@@ -3110,15 +3110,43 @@ def _run_diagnosis_loop(step_idx: int, step_text: str, error_info: str, *,
                 _rec_verify = f"cd {_rec_sub} && {_rec_verify}"
         _rec_tools = build_step_tools(
             executor, memory, kb_context_builder=kb_context_builder)
+        _rec_targets = set(getattr(plan_step, "target_files", None) or ())
         try:
-            recovered, rec_info = run_recovery_loop(
-                llm_client, _rec_tools, step_text, task, error_info,
-                display=display, step_idx=step_idx, language=language,
-                max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
-                verify_cmd=_rec_verify,
-                escalation_client=getattr(coder, "escalation_client", None),
-                required_files=set(
-                    getattr(plan_step, "target_files", None) or ()))
+            # A check that crashes in its own setup fails every version of
+            # the code, so its setup is questioned before 8 more turns are.
+            from .agent_loop import _missing_required, verify_passed
+            from .gate_rewrite import (adopt_if_it_passes,
+                                       rewrite_crashed_gate, run_gate)
+
+            def _setup_was_wrong() -> bool:
+                if (not _rec_verify or _rec_step_type != "CODE"
+                        or _missing_required(_rec_tools, _rec_targets)):
+                    return False
+                _red = run_gate(_rec_tools, _rec_verify)
+                return not verify_passed(_red) and adopt_if_it_passes(
+                    _rec_verify,
+                    rewrite_crashed_gate(
+                        _rec_verify, _red, step_text, llm_client,
+                        root=_rec_tools.project_root),
+                    _rec_tools)
+
+            if _setup_was_wrong():
+                recovered, rec_info = True, (
+                    "the check crashed in its own setup; with that "
+                    "corrected, its assertions pass")
+            else:
+                recovered, rec_info = run_recovery_loop(
+                    llm_client, _rec_tools, step_text, task, error_info,
+                    display=display, step_idx=step_idx, language=language,
+                    max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
+                    verify_cmd=_rec_verify,
+                    escalation_client=getattr(
+                        coder, "escalation_client", None),
+                    required_files=_rec_targets)
+                if not recovered and _setup_was_wrong():
+                    recovered, rec_info = True, (
+                        "the code was fixed, and the check's own setup was "
+                        "what still crashed")
         except Exception as rec_exc:
             # This function promises that a crash during diagnosis fails the
             # STEP, not the run — but the recovery call sat outside the
@@ -4477,7 +4505,7 @@ def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
     wide = widened_suite(declared, base_cmd, cwd)
     if wide is None:
         return None
-    _logger.info("[BulkTest] Scoped gate passed — running the whole suite: "
+    _logger.info("[BulkTest] Plan's gate passed — running the whole suite: "
                  "%s (cwd=%s)", wide.cmd, wide.cwd or ".")
     ok, out = executor.run_command(wide.cmd, cwd=wide.cwd)
     if not ok and is_abnormal_exit(getattr(executor, "last_exit_code", None)):
@@ -4499,8 +4527,9 @@ def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
     elif failures_are_foreign(out, test_files, wide.cwd or "."):
         why = "every failure is in a test file this run did not write"
     else:
-        _logger.warning("[BulkTest] `%s` passes but `%s` FAILS — the scoped "
-                        "gate was hiding it", declared, wide.cmd)
+        _logger.warning("[BulkTest] `%s` passes but `%s` (cwd=%s) FAILS — the "
+                        "plan's gate was hiding it", declared, wide.cmd,
+                        wide.cwd or ".")
         return wide.cmd, wide.cwd, out
     _logger.warning("[BulkTest] `%s` did not pass, but %s — keeping the "
                     "scoped verdict", wide.cmd, why)

@@ -78,7 +78,8 @@ def test_recovery_without_targets_still_stops_at_the_green_gate(tools, ex):
 def test_the_diagnosis_loop_passes_the_declared_targets():
     src = inspect.getsource(pipeline._run_diagnosis_loop)
     call = src[src.index("run_recovery_loop(\n"):]
-    assert "target_files" in call[:call.index("except Exception")]
+    assert "required_files=_rec_targets" in call[:call.index("except Exc")]
+    assert '_rec_targets = set(getattr(plan_step, "target_files"' in src
 
 
 def test_a_failing_check_after_an_edit_is_shown(tools, ex):

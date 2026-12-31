@@ -19,7 +19,8 @@ from agentchanti.orchestrator import gate_integrity
 from agentchanti.orchestrator.dependency_check import (
     DependencySnapshot, build_snapshot, run_dependency_check)
 from agentchanti.orchestrator.gate_directory import (
-    failures_are_foreign, gate_directory_variants, widened_suite)
+    failures_are_foreign, gate_directory_variants, suite_beside_its_script,
+    widened_suite)
 from agentchanti.orchestrator.pipeline import run_bulk_test_execution_and_fix
 from agentchanti.orchestrator.plan_step import PlanStep
 
@@ -143,7 +144,12 @@ def test_no_other_reading_without_proof(tmp_path, cmd, out, planned):
      None, ("$VENV/bin/python manage.py test", "app")),
     ("cd app && python manage.py test core", "python manage.py test", None,
      ("python manage.py test", "app")),
+    # Names no tests, but looks for them in the wrong folder.
+    ("python app\\manage.py test --noinput", "python manage.py test", None,
+     ("python manage.py test --noinput", "app")),
     # Already the whole suite.
+    ("python ./manage.py test", "python manage.py test", None, None),
+    ("cd app && python manage.py test", "python manage.py test", None, None),
     ("python -m pytest -q", "python -m pytest", None, None),
     ("go test ./...", "go test ./...", None, None),
     # Another runner resolves imports differently.
@@ -154,6 +160,24 @@ def test_no_other_reading_without_proof(tmp_path, cmd, out, planned):
 def test_widening(declared, base, cwd, want):
     got = widened_suite(declared, base, cwd)
     assert (tuple(got) if got else None) == want
+
+
+CLASH = "RuntimeError: setup_test_environment() was already called and"
+
+
+@pytest.mark.parametrize("cmd, out, want", [
+    ("venv/bin/python app/manage.py test --noinput", CLASH,
+     f"cd app && {os.path.join('..', 'venv', 'bin', 'python')} "
+     "manage.py test --noinput"),
+    # A test the project already had may be the one failing.
+    ("python app/manage.py test", "FAILED (failures=1)", None),
+    ("python manage.py test", CLASH, None),
+    ("node app/run.py test", CLASH, None),
+    ("python app/manage.py test && echo ok", CLASH, None),
+])
+def test_a_suite_moves_to_its_script_only_for_a_setup_clash(cmd, out, want):
+    got = suite_beside_its_script(cmd, out)
+    assert [v for _why, v in got] == ([want] if want else [])
 
 
 def _bulk(project, monkeypatch, files, gate, recovered=False):

@@ -113,6 +113,52 @@ class NonRetryableLLMError(LLMError):
     """
 
 
+class OutOfCreditError(NonRetryableLLMError):
+    """The provider account has no credit or quota left.
+
+    Measured 2026-12-31: OpenAI answers this with the same 429 as a rate
+    limit and Anthropic with a 400, so each call was retried three times,
+    then again by recovery, and the run ended with "Some tasks failed".
+    """
+
+
+#: Set by the first refused call, so the final summary can say why.
+_out_of_credit: str = ""
+
+_OUT_OF_CREDIT_RE = re.compile(
+    r"insufficient_quota|credit_balance_exhausted|no credits remaining"
+    r"|credit balance is too low|insufficient balance"
+    r"|exceeded your current quota, please check your plan"
+    r"|^402 (?:from|client error)", re.IGNORECASE)
+
+
+def out_of_credit_notice() -> str:
+    return _out_of_credit
+
+
+def reset_out_of_credit() -> None:
+    global _out_of_credit
+    _out_of_credit = ""
+
+
+def out_of_credit_error(exc: Exception) -> "OutOfCreditError | None":
+    """*exc* restated plainly when it means the account cannot pay."""
+    body = str(exc)
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            body += "\n" + (response.text or "")
+        except Exception:      # a closed stream; the status line remains
+            pass
+    if not _OUT_OF_CREDIT_RE.search(body):
+        return None
+    host = re.search(r"https?://(?:api\.)?([\w.-]+)", str(exc))
+    who = f" at {host[1]}" if host else ""
+    return OutOfCreditError(
+        f"the API account{who} is out of credit or quota. Add credit, "
+        f"then run the same command again to continue.")
+
+
 class ToolsNotSupportedError(Exception):
     """Raised by a provider when the active model rejects native tool calling.
 
@@ -278,9 +324,11 @@ class LLMClient(ABC):
                         self.max_output_tokens)
                 return result
 
-            except LLMError:
+            except LLMError as e:
+                self._stop_if_out_of_credit(e)
                 raise
             except Exception as e:
+                self._stop_if_out_of_credit(e)
                 # If Ctrl+C closed the response socket mid-stream the
                 # underlying ConnectionError surfaces here — don't retry,
                 # propagate as KeyboardInterrupt instead.
@@ -364,7 +412,8 @@ class LLMClient(ABC):
 
                 return result
 
-            except LLMError:
+            except LLMError as e:
+                self._stop_if_out_of_credit(e)
                 raise
             except ToolsNotSupportedError as e:
                 log.warning(
@@ -373,6 +422,7 @@ class LLMClient(ABC):
                 self._native_tools_ok = False
                 return self._chat_via_text(messages, tools)
             except Exception as e:
+                self._stop_if_out_of_credit(e)
                 check_cancelled()
                 last_error = e
                 log.warning(
@@ -431,6 +481,18 @@ class LLMClient(ABC):
         entire output budget with no visible text or tool calls (reasoning
         burn). Providers that can lower reasoning effort for the next
         request override this; the default retries unchanged."""
+
+    @staticmethod
+    def _stop_if_out_of_credit(exc: Exception) -> None:
+        """Raise :class:`OutOfCreditError` when no retry can be paid for."""
+        global _out_of_credit
+        error = out_of_credit_error(exc)
+        if error is None:
+            return
+        if not _out_of_credit:
+            log.error("[LLM] Stopping: %s", error)
+        _out_of_credit = str(error)
+        raise error from exc
 
     def _backoff(self, attempt: int, error: Exception | None = None) -> None:
         """Sleep with jittered exponential backoff before a retry."""

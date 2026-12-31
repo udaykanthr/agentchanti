@@ -252,11 +252,11 @@ def _read_lines(abs_path: str, line_start: int, line_end: int) -> list[str]:
 # ---------------------------------------------------------------------------
 
 # Keywords that indicate a persistent hardware/driver failure — retrying won't help.
-_FATAL_EMBED_KEYWORDS = ("devicelost", "device lost", "errordevice", "gpu", "vulkan", "vk::", "embedding unavailable")
+_FATAL_EMBED_KEYWORDS = ("devicelost", "device lost", "errordevice", "gpu", "vulkan", "vk::", "embedding unavailable", "out of credit")
 
 
 def _is_fatal_embedding_error(exc: Exception) -> bool:
-    """Return True if *exc* indicates a hardware/driver failure that won't self-heal."""
+    """Return True if *exc* is a failure that won't self-heal."""
     msg = str(exc).lower()
     return any(kw in msg for kw in _FATAL_EMBED_KEYWORDS)
 
@@ -334,7 +334,7 @@ def _embed_batch(client, texts: list[str], embed_model: str | None) -> list[list
         except Exception as exc:
             if _is_fatal_embedding_error(exc):
                 raise RuntimeError(
-                    f"Batch embedding failed (fatal hardware error, not retrying): {exc}"
+                    f"Batch embedding failed (fatal, not retrying): {exc}"
                 ) from exc
             if attempt < MAX_RETRIES:
                 wait = 2 ** attempt

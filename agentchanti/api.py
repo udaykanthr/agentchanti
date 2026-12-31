@@ -126,6 +126,8 @@ def _run_task_impl(
     auto: bool, config_path: str | None,
 ) -> TaskResult:
     """Internal implementation of run_task."""
+    from .llm.base import reset_out_of_credit
+    reset_out_of_credit()
 
     cfg = Config.load(config_path)
     model = model or cfg.DEFAULT_MODEL

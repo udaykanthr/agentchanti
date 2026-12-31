@@ -157,7 +157,16 @@ def gate_directory_variants(cmd: str, output: str, files: Iterable[str],
     def _exists(paths, base=""):
         return any(os.path.exists(os.path.join(root, base, p)) for p in paths)
 
-    missing = [paths for paths in _missing_candidates(output, root)
+    candidates = _missing_candidates(output, root)
+    # `venv\Scripts\python.exe ...` started from outside the folder holding
+    # the venv. The shell only says "cannot find the path", naming nothing.
+    program = re.match(r'"([^"]+)"|(\S+)', cmd.strip())
+    program = (program.group(1) or program.group(2)) if program else ""
+    if re.search(r"[\\/]", program) and program[0] not in "$%~":
+        rel = _relative(program, root)
+        if rel:
+            candidates.append((rel,))
+    missing = [paths for paths in candidates
                if not _exists(paths)
                and not any(p.lower() in promised for p in paths)]
     if not missing:
@@ -202,10 +211,14 @@ def _seen_from(token: str, folder: str) -> str:
 
 def widened_suite(declared: str, base: str,
                   cwd: Optional[str] = None) -> Optional[WidenedSuite]:
-    """*declared* with its scoping arguments removed, or None.
+    """*declared* with nothing narrowing it, or None if nothing does.
 
     None unless *declared* is the same runner as *base* (the project's
-    ordinary test command) plus something that narrows it. A different
+    ordinary test command) and either names part of the suite or runs a
+    script from outside its folder. The second narrows as well: a runner
+    looks for tests where it is started. Measured 2026-12-31: `python
+    site/manage.py test` found the seeded contract at the root and none of
+    the site's 10 tests, 5 of which were failing. A different
     runner resolves imports differently, and substituting one manufactures
     failures the suite never had; the caller's own comments record that.
 
@@ -228,7 +241,7 @@ def widened_suite(declared: str, base: str,
         want = want[2:]             # `pytest x.py` and `python -m pytest`
 
     kept: List[str] = []
-    dropped = False
+    dropped = moved = False
     i = 0
     for tok in re.findall(r"(?:\"[^\"]*\"|'[^']*'|\S)+", text):
         if tok in everything:
@@ -241,6 +254,7 @@ def widened_suite(declared: str, base: str,
                 kept = [_seen_from(k, folder) for k in kept]
                 cwd = os.path.join(cwd or "", folder)
                 tok = script[-1]
+                moved = os.path.normpath(folder) != "."
             kept.append(tok)
         elif tok.startswith("-"):
             if i == len(want):
@@ -252,9 +266,32 @@ def widened_suite(declared: str, base: str,
                 kept.pop()
         else:
             return None
-    if i < len(want) or not dropped:
+    if i < len(want) or not (dropped or moved):
         return None
     return WidenedSuite(" ".join(kept + everything), cwd or None)
+
+
+def suite_beside_its_script(cmd: str, output: str) -> List[Tuple[str, str]]:
+    """`python site/manage.py test`, run from `site/`.
+
+    Only for one failure: the seeded contract did its own Django setup and
+    collided with the runner's. Ours steps aside, but a contract may carry
+    its own. That says nothing about the project, and the contract is run
+    separately. Any other failure stands, because from the root the command
+    may also run tests the project already had.
+    """
+    if "setup_test_environment() was already called" not in (output or ""):
+        return []
+    m = re.match(r"^\s*(\S+)\s+([\w./\\-]+)[\\/]([\w-]+\.py)(\s+[^&|;<>]*)$",
+                 cmd or "")
+    if m is None or _program(m.group(1)) != "python":
+        return []
+    folder = os.path.normpath(m.group(2))
+    if folder == ".":
+        return []
+    return [(f"suite-from-{_norm(folder)}",
+             f"cd {folder} && {_seen_from(m.group(1), folder)} "
+             f"{m.group(3)}{m.group(4)}")]
 
 
 _FAILURE_LINE_RE = re.compile(

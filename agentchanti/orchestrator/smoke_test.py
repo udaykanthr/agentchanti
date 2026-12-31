@@ -464,12 +464,12 @@ for name, expected in checks:
     try:
         t = get_template(name)
         got = os.path.realpath(t.origin.name)
-        if os.path.realpath(expected) != got:
+        if got not in [os.path.realpath(p) for p in expected]:
             failures.append(
                 "SHADOWED: template %r resolves to %s, NOT the created %s. "
                 "The created file is invisible to Django - it must live in "
                 "an app templates/ dir (APP_DIRS) or a directory listed in "
-                "TEMPLATES[0][\\'DIRS\\']." % (name, got, expected))
+                "TEMPLATES[0][\\'DIRS\\']." % (name, got, expected[0]))
     except Exception as e:
         failures.append("UNREACHABLE: template %r cannot be loaded: %s: %s"
                         % (name, type(e).__name__, e))
@@ -606,6 +606,28 @@ def _django_template_checks(memory_files: dict[str, str],
     return checks
 
 
+def _any_created_copy(checks: list[tuple[str, str]],
+                      before) -> list[tuple[str, list[str]]]:
+    """Let any copy this run created satisfy a template name.
+
+    Measured 2026-12-31: a run wrote `password_reset_email.html` in two
+    template folders, and every copy was required to be the one Django
+    loads. No edit could do that, so a working site was reported failed. A
+    file that existed before the run still counts as the wrong one.
+    """
+    from .workaround_files import _key
+    root = os.getcwd()
+
+    def created(path: str) -> bool:
+        return (isinstance(before, (set, frozenset))
+                and _key(os.path.relpath(path, root)) not in before)
+
+    return [(name, [path] + [p for n, p in checks
+                             if n == name and p != path
+                             and created(p) and created(path)])
+            for name, path in checks]
+
+
 def _verify_django_forms(memory, executor, coder, display,
                          task: str, language: str | None, cfg,
                          django_dir: str, settings_module: str,
@@ -719,7 +741,8 @@ def _run_django_verification(memory, executor, coder, display,
         with open(script, "w", encoding="utf-8") as f:
             f.write(_DJANGO_PROBE)
         with open(checks_file, "w", encoding="utf-8") as f:
-            _json.dump(checks, f)
+            _json.dump(_any_created_copy(
+                checks, getattr(memory, "_files_at_start", None)), f)
         with open(acceptance_file, "w", encoding="utf-8") as f:
             _json.dump(acceptance, f)
 

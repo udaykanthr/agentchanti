@@ -24,13 +24,20 @@ machine-checkable, yet invisible to ``manage.py check``:
    project-defined; Django's own auth names are exempted whenever
    ``django.contrib.auth.urls`` is mounted.
 
+6. **A template hidden by an earlier app's**: admin and auth ship
+   ``registration/password_reset_*``, and the first app in
+   INSTALLED_APPS wins, so the project's own copy is never rendered.
+
 Namespaced third-party references (``admin:index``) are never flagged.
 """
 
 from __future__ import annotations
 
+import ast
+import glob
 import os
 import re
+import sys
 
 _APP_NAME_RE = re.compile(
     r"^app_name\s*=\s*['\"]([\w.-]+)['\"]", re.MULTILINE)
@@ -149,7 +156,79 @@ def check_django_project(files: dict[str, str]) -> list[str]:
     errors.extend(_check_login_url(files, namespaced, plain,
                                    auth_urls_mounted))
     errors.extend(_check_tests_shadow(files))
+    errors.extend(_check_template_order(files))
     return errors
+
+
+def _django_settings(project: str) -> tuple[list[str], str] | None:
+    """(INSTALLED_APPS, the TEMPLATES source) of the project in *project*."""
+    for path in sorted(glob.glob(f"{glob.escape(project)}/*/settings.py")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                source = f.read()
+            tree = ast.parse(source)
+        except (OSError, ValueError, SyntaxError):
+            continue
+        found: dict[str, ast.expr] = {
+            t.id: node.value for node in tree.body
+            if isinstance(node, ast.Assign) for t in node.targets
+            if isinstance(t, ast.Name)}
+        apps = found.get("INSTALLED_APPS")
+        if not isinstance(apps, (ast.List, ast.Tuple)):
+            continue
+        names = [e.value for e in apps.elts
+                 if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+        templates = found.get("TEMPLATES")
+        if len(names) == len(apps.elts) and templates is not None:
+            return names, ast.unparse(templates)
+    return None
+
+
+def _check_template_order(files: dict[str, str]) -> list[str]:
+    """An app's template hidden by the same name in an app listed earlier.
+
+    Django loads the first match in INSTALLED_APPS order, and admin and auth
+    ship ``registration/password_reset_*``. Measured 2026-12-31: a run edited
+    its own ``password_reset_email.html`` five times, over two loops, while
+    Django kept rendering admin's, and the site was left unfinished. The
+    crash names a missing route, never the template.
+    """
+    hidden: dict[tuple[str, str, str], list[str]] = {}
+    for path in files:
+        m = re.match(r"^((?:.+/)?)([^/]+)/templates/(.+\.(?:html|txt))$",
+                     _norm(path))
+        if not m or path.startswith("_") or not os.path.isfile(path):
+            continue
+        project, app, name = m[1].rstrip("/") or ".", m[2], m[3]
+        found = _django_settings(project)
+        if found is None:
+            continue
+        apps, templates = found
+        packages = [re.sub(r"\.apps\.\w+$", "", a) for a in apps]
+        # A DIRS entry is searched before every app, so it can win here.
+        if app not in packages or re.search(rf"\b{re.escape(app)}\b",
+                                            templates):
+            continue
+        roots = [project]
+        for base in (project, "."):
+            for lib in ("Lib", "lib/python*"):
+                roots += glob.glob(f"{glob.escape(base)}/*/{lib}/site-packages")
+        roots += [p for p in sys.path if p]
+        for entry, package in zip(apps, packages[:packages.index(app)]):
+            tail = package.replace(".", "/")
+            home = next((r for r in roots
+                         if os.path.isdir(os.path.join(r, tail))), None)
+            if home and os.path.isfile(
+                    os.path.join(home, tail, "templates", name)):
+                own = apps[packages.index(app)]
+                hidden.setdefault((project, own, entry), []).append(path)
+                break
+    return [
+        f"{', '.join(sorted(paths))}: never loaded — '{entry}' is listed "
+        f"before '{own}' in INSTALLED_APPS and has a template of the same "
+        f"name, so Django renders that one and edits here change nothing. "
+        f"Move '{own}' above '{entry}' in INSTALLED_APPS"
+        for (_project, own, entry), paths in sorted(hidden.items())]
 
 
 def _check_tests_shadow(files: dict[str, str]) -> list[str]:

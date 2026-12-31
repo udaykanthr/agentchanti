@@ -366,6 +366,37 @@ def findstr_path_variant(cmd: str) -> str | None:
     return "".join(out) if changed else None
 
 
+# By full path: Git for Windows puts a Unix `find` first on PATH.
+_WINDOWS_FIND = r'%SystemRoot%\System32\find.exe'
+_FINDSTR_LINE_END_RE = re.compile(
+    r'(?P<call>\s*findstr(?:\s+/[a-z]+(?::"[^"]*")?|\s+"[^"]*")+)'
+    r'\s+(?P<file>"[^"*?]+"|[^\s"*?<>|&;/]+)(?P<rest>\s*(?:>\s*nul\s*)?)',
+    re.IGNORECASE)
+
+
+def findstr_line_ending_variant(cmd: str) -> str | None:
+    """*cmd* with each end-of-line findstr given Windows line endings.
+
+    findstr finds the end of a line only at CRLF, so `/x`, `/e` and `$` never
+    match in a file with Unix endings. Measured 2026-12-31: `findstr /x
+    "Django" requirements.txt` failed over a file holding that line for 11
+    turns, until the model rewrote the file with CRLF. `find /v ""` prints
+    every line with the ending findstr needs.
+    """
+    if not cmd or "findstr" not in cmd.lower():
+        return None
+    out, changed = [], False
+    for seg in re.split(r"(&&)", cmd):
+        m = _FINDSTR_LINE_END_RE.fullmatch(seg)
+        if m and (re.search(r"\s/[a-z]*[xe]", m["call"], re.IGNORECASE)
+                  or '$"' in m["call"]):
+            seg = (f' {_WINDOWS_FIND} /v "" < {m["file"]} | {m["call"].strip()}'
+                   f'{m["rest"]}')
+            changed = True
+        out.append(seg)
+    return "".join(out).strip() if changed else None
+
+
 def grep_to_findstr(cmd: str) -> str | None:
     """*cmd* with every `grep` rewritten for findstr, or None if any cannot be."""
     if not cmd or "grep" not in cmd:
@@ -601,6 +632,9 @@ def platform_equivalent_variants(cmd: str) -> List[Tuple[str, str]]:
     slashed = findstr_path_variant(cmd)
     if slashed and slashed != cmd:
         variants.append(("findstr-path-separator", slashed))
+    ended = findstr_line_ending_variant(slashed or cmd)
+    if ended:
+        variants.append(("findstr-line-endings", ended))
     return variants
 
 

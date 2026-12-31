@@ -62,6 +62,16 @@ than its effect. Unset keeps the model's own default.
 
 Chat-native entry point: `chat(messages, tools=None) -> ChatResponse` (types in `llm/chat_types.py`: `Message`, `ToolDef`, `ToolCall`, `ChatResponse`). Ollama (`/api/chat`), OpenAI (`/chat/completions`) and Anthropic (Messages API) implement it natively with structured tool calling (`NATIVE_CHAT = True`); other providers fall back to flattening the conversation into a text prompt via `flatten_messages()`. Models that reject tools at runtime raise `ToolsNotSupportedError` and are downgraded to the text path for the session. Check availability with `client.supports_tools()`.
 
+### An Account That Cannot Pay Is Not A Rate Limit (llm/base.py `OutOfCreditError`)
+
+Measured 2026-12-31, on both providers in one evening: OpenAI answers an empty
+account with the same 429 as a rate limit and Anthropic with a 400, so every
+call was retried three times, recovery retried again, and the run ended with
+"Some tasks failed". `out_of_credit_error` reads the response body, the first
+refusal is not retried, and the summary names the account. The checkpoint is
+kept, so the same command continues. A batch embedding stops after one refusal
+too, but never sets the summary: search falls back to keywords.
+
 ### A Plan Formed Before The Tools Were Visible (mcp_bridge.py `planner_summary`)
 
 `chat(messages, tools=...)` is called in **exactly one place** — the agent
@@ -569,6 +579,20 @@ Steps are matched across attempts by primary **target file**, because that is th
 
 The bound is applicability: a gate is carried only when every *project* module it imports is still produced by some step of the new plan. A stale gate that names a dropped module would fail a correct step forever — the failure mode `gate_integrity` exists for, where one bad gate cost a run 182k tokens and rejected working code.
 
+### A Gate That Says Where It Runs (plan_step.py `check_gate_consistency`)
+
+The check that a gate's imports resolve from the repo root ignored the gate's
+own `cd site &&`, `sys.path.insert(0,'site')` and `PYTHONPATH=site`. Measured
+2026-12-31 over ten archived django-webapp plans: 23 flags, 22 of them on
+correct gates. The repair prompt then demanded that imports "resolve from the
+project root, not from a subdirectory", so correct checks came back importing
+`site.core` from the root. Nothing correct satisfies that, and it is where
+most of the stray `__init__.py` files under "Rules That Name No Framework"
+came from. The gate's own roots are now read, and the repair is told to use
+`cd <folder> &&`. `gate_directory_variants` also accepts a program path
+(`venv\Scripts\python.exe`) that exists only under the step's folder, since
+the shell's error names nothing.
+
 ### Unsatisfiable Gates (orchestrator/gate_integrity.py, plan_optimizer.py)
 
 `gate_integrity` already held one answer to "is the GATE the defect?" — a differential re-run under the other shell's reading of the identical text. Measured 2026-08-17, a run found three more ways to lose: **467k tokens, 20 turns across two models, on a gate no edit could ever have satisfied.**
@@ -832,6 +856,13 @@ Three defects lined up, each of which alone would have prevented it.
 
 Replayed against the real artifact: before, the final check never executes (1 contract run) and the verdict reports `FAILED (failures=1)` → exit 1; after, it defers at wave 1, runs at the end, and reports `1 pre-existing test file(s) ran and passed` → exit 0. 4 of the 6 new tests fail against the prior code; the other two are the guards that keep a settled contract from being re-run every wave and keep a genuine missing-file finding a verdict. Worth stating plainly: this made the verdict *worse* than before the caching existed, because without the handoff `run_pre_existing_tests` would have executed the contract fresh and it would have passed — an optimisation that changes an answer is not an optimisation.
 
+**It waits for the last step that writes code** (`code_pending`). Of ten
+archived "the contract CRASHES" reports, nine were a function, module, page or
+tool a later step added, and each paid for up to two repairs of a sound
+contract. The crash that was real came after the last CODE step, so it is
+still repaired before the TEST steps. The two rules below still matter when
+only CMD or TEST steps are left.
+
 **A file a later step will write is the plan's fact, not a guess.** The missing-`.py` rule above is a heuristic for "not built yet", and the next measured run fell straight past it. 2026-09-15, a 12-step Snake run on 0.8.1: after wave 6 the contract reported `FAILED (failures=3, errors=1)`, and the one *error* was `Path("README.md").stat()` → `FileNotFoundError` — README.md being the declared target of step 5.2, which ran in wave 7. Read as a broken instrument, it drew two repair attempts (26k tokens, ~3 minutes with the wave blocked), both rejected, and the unmodified contract passed 5/5 at the end. The per-wave call now passes `pending_targets` — every `target:` of a step in a later wave — and a missing-file error naming one of them defers exactly like an import error. Matched per *line*, so an assertion message mentioning a pending file does not excuse a genuine crash elsewhere, and never at `final=True`, where nothing is pending and a missing file is real. Replayed on the run's own wave-6 snapshot: 2 repair calls before, 0 after.
 
 Two halves of the repair request are load-bearing, and a live run found both missing. **The contract itself goes in the prompt.** Without it the model is being asked to fix a file it cannot see, under a base prompt whose framing is *"BEFORE any code exists"* — and it did the only thing that framing allows: regenerated from scratch, concluded the task named no importable module, and returned a contract whose single test was `self.fail(...)`. The strength guard caught that, so nothing was written, but the request was malformed. Its own prior output is safe to show; the **artifact is not**, because a contract shaped by the code it judges is no longer independent of it, and a test pins that the source never reaches the prompt. **And the repair is asked more than once**, for the reason the weakness repair directly above it already documents: measured live, the single attempt came back having burned all 16,384 output tokens on reasoning (`Response hit the output-token limit`), which is an unusable *response*, not a repair that was judged and rejected — spending the budget on it left the contract broken and the run ended exactly as it would have without any of this.
@@ -879,6 +910,16 @@ At the end of the run those errors are reported as a likely defect in the
 passed and the ninth hit `NoReverseMatch: 'password_reset_confirm'`, a
 reset email linking to a route nobody wrote, so the page returned a 500
 for any registered address. Every gate and external probe had passed.
+
+**The project's own runner may collect it too.** Measured 2026-12-31: a plan
+gated on `python spacious_site/manage.py test`, which from the root finds
+this contract. Our `setUpModule` then raised, because that command had set
+the test environment up already, and the model overrode `TEST_RUNNER` to get
+past it. Five of the site's ten tests broke and the run claimed success. Both
+archived runs with that gate hold such an override. A second setup is now
+skipped, and the runner's own is used. A contract that wrote its own setup
+(1 of 24 archived) is left alone, so its clash moves the gate into the
+script's folder instead (`suite_beside_its_script`), for that error only.
 
 **Half a setup is not a setup.** `_with_django_setup` skipped any contract
 that called `django.setup()` itself. Measured 2026-12-30: one did that with no
@@ -994,6 +1035,11 @@ Every gate was green, the suite passed, the smoke test launched the app, and the
 
 It is also **self-concealing**, which is what makes it worse than an ordinary unsatisfiable check: it leaves a real application window parked on the desktop waiting for a keypress. That reads as a hung program, and it sent the reader debugging a rendering bug that did not exist — three separate hypotheses (a `_resize` early-return, a `window-event` handler override, focus auto-pause) all disproved by measurement before the contract itself turned out to be the whole story.
 
+`input(` counts only as a real call. Measured 2026-12-31 on benchmark task
+`feature`: as text it also sits inside `def test_whitespace_only_input(self)`,
+so a contract for a string function was refused twice, nothing independent was
+left, and a correct run exited 1.
+
 Matched **anywhere in the source, not line-anchored**: the measured contract imported tkinter lazily inside a method (`    import tkinter as tk`), so an `^import` scan would have missed the one construct that mattered. Judged on constructs rather than prose, because matching words like "press" or "observe" would fire on `assertEqual(hud["controls_text"], "Press Space to launch")` — a legitimate assertion, and a test pins that it is not accused.
 
 Repaired rather than refused outright: a contract that asks a human usually checks the RIGHT behaviours and only reads them the wrong way, so the strong draft is worth recovering. Refused if the retry is still interactive — keeping it would guarantee a failed run over code that may be perfect, and no file is the honest outcome. Screened in the runnability repair path too, since a repair is free to introduce this defect even when the original did not. Rule 8 of the seeding prompt forbids it up front, because never generating one is cheaper than detecting and regenerating.
@@ -1078,6 +1124,13 @@ The genuine pass was then discarded anyway, because the inconclusive branch sat 
 `EMPTY_SUITE_RE` moved to `evidence.py` and `cli.py` imports it, so the monotonic-gate check and the evidence verdict cannot disagree about the same file — the resolution `references_subproject` already uses, and a test asserts they are one object.
 
 Worth noting what made the survivor set so thin: step 2's whole purpose was to add a regression test to `tests/test_pinball_game.py`, and touching it correctly forfeits it as independent evidence. For any bug-fix task whose plan must modify the existing suite, the survivor set shrinks *because* the run did its job — which leaves the seeded contract carrying the entire verdict, and it did.
+
+**The phrase may be quoted.** Measured 2026-12-31: a seeded contract that runs
+pytest itself failed on a file a later step writes, its message quoted `no
+tests ran`, and `2 failed, 140 passed` was reported as a suite nobody could
+find. Two sound TEST steps failed. `ran_some_tests` reads the runner's own
+totals and outranks the phrase, in `empty_suite_reason` and in
+`agent_tools._no_tests_collected` alike.
 
 ### A Runner That Cannot Collect It Is Not A Verdict (evidence.py `_runner_command`)
 
@@ -1319,6 +1372,12 @@ which is why its tests passed, and **nothing covered a findstr the planner
 wrote itself**. A translation is not a guard; the guard has to sit where
 the command arrives.
 
+**A line that ends in LF** (`findstr_line_ending_variant`). findstr finds the
+end of a line only at CRLF, so `/x`, `/e` and `$` never match in a file with
+Unix endings. Measured 2026-12-31: `findstr /x "Django" requirements.txt` cost
+11 turns until the model rewrote the file. The variant pipes the file through
+`find /v ""`, which adds the ending, and is believed only if it passes.
+
 ### A Red Gate Nobody Was Shown (agent_loop.py `_gate_feedback`)
 
 The early gate runs the step's `verify:` after every turn that changed
@@ -1344,6 +1403,60 @@ password-reset pages silently fell back to Django admin's. The missing
 files are also named in the recovery context, recomputed per attempt. The
 bound is unchanged: this only declines the EARLY exit, so a done claim on
 a green gate still passes and the ghost reports what is missing.
+
+### A Check That Crashes In Its Own Setup (orchestrator/gate_rewrite.py)
+
+Measured twice in django-webapp: a check passed Django a list where a URL
+module belongs, and one called `form.is_valid()` with no tables. Each raised
+over every possible site, took 16 turns and ended the run.
+`observe_gate_verdict` cannot call these stalled, since a traceback means the
+command reached the code.
+
+Before recovery, and again if recovery fails, the model is asked for a new
+setup. **Only the setup may change.** `same_claims` compares
+syntax trees: every assertion, every project import and every statement using
+a project name (or a value made from one) must return word for word and in
+order. A new mock, `except`, `if` or exit is refused, and the result is used
+only if it passes, so wrong code still fails. On the two archived sites 7 of 8
+rewrites by gpt-5.6-terra passed, and none passed once the dashboard's login
+check was removed. An AssertionError or a missing module is a verdict, never a
+crash. The summary says how many checks were rewritten
+(`Evidence.rewritten`). Classic diagnosis does not use this.
+
+### A Template Django Never Loads (django_lint.py `_check_template_order`)
+
+Measured 2026-12-31: a run edited its own `password_reset_email.html` five
+times over two loops while Django kept rendering admin's, because the app was
+listed after `django.contrib.admin`. The crash named a missing route, never
+the template. The lint reads INSTALLED_APPS and the installed packages from
+disk and says which app to move up. Silent when the app is not installed yet,
+when the list is not plain strings, or when TEMPLATES names the app, since a
+DIRS entry is searched first.
+
+### Two Copies Of One Template (smoke_test.py `_any_created_copy`)
+
+Measured 2026-12-31: a run wrote `registration/password_reset_email.html` in
+two template folders, and the page check required every written copy to be the
+one Django loads. No edit satisfies that, and deleting a copy did not help
+because the list is fixed when the check starts, so a site passing every
+external check was reported failed. Any copy the run created now satisfies
+the name. A file that existed before the run, or a framework default, still
+counts as shadowing. Without a start-of-run file list the old rule stands.
+
+### A Step That Never Writes Its File (agent_loop.py, executor.py)
+
+Measured 2026-12-31, pacman-strict: a TEST step spent 16 turns over two loops
+on `python -c` experiments and never wrote a test file, so a working game
+failed the run. Neither existing ladder saw it, because each command was new
+and succeeded. When a declared file is still absent after half the turns and
+nothing was written, the loop says so, and two turns later `run_command` is
+withheld until something is written.
+
+Part of the cause was ours. cmd.exe runs the first line of a multi-line
+command and drops the rest, so `python -c "from game import Game<newline>..."`
+exited 0 with no output. Newline is now one of `_CMD_METACHARS`, a leading
+`cd X &&` becomes the working directory, and a multi-line command that still
+needs the shell is refused with the reason instead of reported as a success.
 
 ### A Turn Cut At The Output Cap Is Not A Done Claim (agent_loop.py)
 
@@ -2160,6 +2273,16 @@ run created and no step declared, and when a gate passes, the file is removed
 only if the gate then fails for its folder and the corrected gate passes.
 Anything else puts it back.
 
+**A command's output lands where the plan put it** (`misplaced_output.py`).
+Measured 2026-12-31: `produces: site/pages/views.py`, and `python
+site/manage.py startapp pages` run from the root made `pages/` there. Later
+steps wrote a second copy without an `__init__.py`, the leftover won every
+import from the root, and the seeded contract judged it over a working site.
+A folder the command created is moved to the declared place when that place
+is free, it holds everything declared there, and no step wants it where it
+is. Never a venv or `node_modules`. The contract also imports the site's apps
+with the root off the path, as `manage.py` does.
+
 **A scoped pass is not the suite passing** (`widened_suite`,
 `pipeline._failing_unscoped_suite`). `manage.py test core` was green while
 `manage.py test` was not. When BulkTest's plan-declared gate is the
@@ -2173,6 +2296,11 @@ its own mistake: it moved into `site/` and kept `site\venv\Scripts\python.exe`,
 so the command never started and was read as a red suite. Paths are rewritten
 for the new folder (`_seen_from`), and a command this rule built that cannot
 start is not a verdict.
+
+A runner started from outside its folder is narrowed as well, though it names
+no tests: `python site/manage.py test` looks for them in the current folder.
+Measured 2026-12-31, it ran the seeded contract and none of the site's own
+ten tests, so the unscoped form is run from the script's folder too.
 
 **No tests then, no tests now** (`GateLedger`, `_only_says_no_tests`).
 Measured 2026-12-30: `npm run build && npm test` was recorded green while no
@@ -2248,8 +2376,8 @@ arbitrary form could trigger something real. Replayed on 18 archived sites,
 it agrees with the benchmark's own probe on all 15 that have the form.
 
 This is Django-specific by necessity: creating a user and finding routes
-needs the framework. The Django tests skip where Django is not installed,
-which includes CI.
+needs the framework. The Django tests skip where Django is not installed;
+the `dev` extra installs it, so CI runs them.
 
 ### Key Subsystems
 

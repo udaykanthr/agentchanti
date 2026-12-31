@@ -40,7 +40,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   which a suite built on `django.test.TestCase` does not need. Accepted
   ones could not run either, because `python -m unittest` loads no Django
   settings and creates no test database. Both are handled now. A refused
-  reply also logs its reason, and the retry is told what was wrong.
+  reply also logs its reason, and the retry is told what was wrong. They
+  also run when the site's own test command picks them up; before, that
+  crashed, and the model could break the site's test settings to avoid it.
 - **The model is shown why the automatic check failed.** After each edit
   agentchanti runs the step's check, but a failure was not passed on, so
   the next turn was spent editing blind or re-running it.
@@ -54,8 +56,37 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **A plan check that crashes in its own setup no longer ends the run.** Its
+  setup can be corrected, but everything it asserts must stay word for word,
+  and it still has to pass. The summary says when this happened.
+- **An API account with no credit stops the run at once and says so.** It used
+  to be retried as a rate limit and end with "Some tasks failed".
+- **A test suite with failures is no longer reported as "collects no tests"**
+  because a failing test quoted those words.
+- **A Django template hidden by Django's own copy is named, with the fix.** One
+  run edited its password-reset email five times with no effect.
+- **Two copies of a Django template no longer fail a working site.** The page
+  check required both to be the one Django loads.
+- **`findstr /x` checks work on files with Unix line endings.**
+- **Multi-line commands work on Windows.** Only the first line ran, and it
+  was reported as a success.
+- **A step that must create a file is reminded to write it.** One spent all
+  its turns on experiments and failed a working project.
+- **A correct check for code in a subfolder is no longer rewritten into a
+  broken one.** agentchanti ignored `cd site &&` when reviewing the plan's
+  checks and had them rewritten to import from the wrong folder.
+- **An acceptance test is not judged before the code is written.** It used to
+  run between steps, so "function not found" was read as a broken test and
+  paid for a rewrite. It now waits for the last step that writes code.
+- **An acceptance test is no longer refused for having "input" in a name.**
+  A test called `test_whitespace_only_input` was read as one that waits for
+  a person, which could fail a run whose code was correct.
+- **A command that creates a folder in the wrong place is corrected.** When
+  the plan says where the folder belongs, it is moved there, instead of
+  leaving a copy that later steps and tests can mistake for the real one.
 - **A passing check on some tests no longer stands for all of them.** After
-  the plan's own test command passes, the project's whole suite runs too.
+  the plan's own test command passes, the project's whole suite runs too,
+  from the project's own folder.
   Failures in tests the run did not write are reported, not held against it.
 - **"No tests found" is not a regression when there never were any.** A
   test command that passed before any test existed, then failed for the

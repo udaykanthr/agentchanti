@@ -152,7 +152,8 @@ def _no_tests_collected(command: str, exit_code, output: str) -> bool:
         return True
     low_out = (output or "").lower()
     if any(m in low_out for m in _NO_TESTS_OUTPUT_MARKERS):
-        return True
+        from .orchestrator.evidence import ran_some_tests
+        return not ran_some_tests(output)
     # An opaque runner that exited CLEANLY and said nothing has proved
     # nothing. Scoped to a zero exit on purpose: a non-zero exit is an
     # ordinary failure the model should debug normally, and calling that

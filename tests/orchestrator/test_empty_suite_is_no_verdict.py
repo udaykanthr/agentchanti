@@ -172,7 +172,7 @@ class OneDefinitionOfEmpty(unittest.TestCase):
     def test_cli_and_evidence_cannot_drift_apart(self):
         """Both callers ask the same question about the same file."""
         from agentchanti.orchestrator import cli
-        self.assertIs(cli._EMPTY_SUITE_RE, EMPTY_SUITE_RE)
+        self.assertIs(cli._empty_suite_reason, empty_suite_reason)
 
 
 if __name__ == "__main__":

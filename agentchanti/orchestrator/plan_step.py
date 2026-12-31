@@ -2062,6 +2062,25 @@ _PY_IMPORT_RE = re.compile(
     r"\bfrom\s+([A-Za-z_][\w.]*)\s+import\b|\bimport\s+([A-Za-z_][\w.]*)")
 
 
+_GATE_CD_RE = re.compile(r"""\bcd\s+(?:/d\s+)?("[^"]+"|[^\s&"]+)\s*&&""")
+_GATE_SYS_PATH_RE = re.compile(
+    r"""sys\.path\.(?:insert\(\s*\d+\s*,|append\()\s*\\?['"]([^'"\\]+)""")
+_GATE_PYTHONPATH_RE = re.compile(r"""\bPYTHONPATH=["']?([^\s&"']+)""")
+
+
+def _gate_import_roots(cmd: str, payload: str, script_at: int) -> list[str]:
+    """Folders the gate itself makes importable, relative to the repo root."""
+    cwd = ""
+    for m in _GATE_CD_RE.finditer(cmd[:script_at]):
+        cwd = posixpath.join(cwd, m.group(1).strip('"').replace("\\", "/"))
+    added = _GATE_SYS_PATH_RE.findall(payload)
+    for m in _GATE_PYTHONPATH_RE.finditer(cmd[:script_at]):
+        added += re.split(r"[;:]", m.group(1))
+    roots = [cwd] + [posixpath.join(cwd, a.replace("\\", "/"))
+                     for a in added if a]
+    return [posixpath.normpath(r) for r in roots if r]
+
+
 def check_gate_consistency(steps: list[PlanStep]) -> list[tuple[str, str]]:
     """Find verify commands that assume a working directory they won't get.
 
@@ -2076,6 +2095,12 @@ def check_gate_consistency(steps: list[PlanStep]) -> list[tuple[str, str]]:
     wrote a *second copy* of the module at the repo root to satisfy it —
     shipping a fully duplicated source tree, 439k tokens, and a green
     pipeline. Catch it at plan time instead.
+
+    A gate that says where it runs is believed: `cd site && ...`,
+    `sys.path.insert(0, 'site')`, `PYTHONPATH=site`. Measured 2026-12-31
+    over ten archived plans: this check ignored all three, flagged 22
+    correct gates, and the repair rewrote them to import `site.core` from
+    the root, which no correct project satisfies.
 
     Returns ``(step_id, reason)`` pairs, empty when the plan is coherent.
     """
@@ -2093,6 +2118,7 @@ def check_gate_consistency(steps: list[PlanStep]) -> list[tuple[str, str]]:
         payload = match.group("py")
         if not payload:
             continue
+        roots = _gate_import_roots(cmd, payload, match.start())
         for imp in _PY_IMPORT_RE.finditer(payload):
             module = imp.group(1) or imp.group(2)
             if not module:
@@ -2100,12 +2126,15 @@ def check_gate_consistency(steps: list[PlanStep]) -> list[tuple[str, str]]:
             key = module.replace(".", "/")
             if graph.has_module(key):
                 continue          # resolves from the repo root — fine
+            if any(graph.has_module(posixpath.join(r, key)) for r in roots):
+                continue          # resolves where the gate says it runs
             prefix = graph.prefix_for(key)
             if prefix:
                 issues.append((step.id, (
                     f"imports `{module}`, but the plan targets that module "
                     f"at `{prefix}/{key}.py`. The gate runs from the project "
-                    f"root, where this import fails")))
+                    f"root, where this import fails. Start the command with "
+                    f"`cd {prefix} && ` and keep the import as it is")))
                 break
     return issues
 
@@ -2821,11 +2850,13 @@ def repair_verify_commands(steps: list[PlanStep],
         "\nRules for each replacement:\n"
         "- It must FAIL (non-zero exit) if the step's promise is broken, "
         "and pass otherwise.\n"
-        "- It runs from the PROJECT ROOT — imports must resolve from "
-        "there, not from a subdirectory.\n"
+        "- It starts in the PROJECT ROOT. If the code lives in a subfolder "
+        "that is its own import root, begin with `cd <folder> && ` and write "
+        "imports and paths relative to it. Keep a `cd` the current command "
+        "already has.\n"
         "- Assert a concrete value the step produces, or run the step's "
         "test suite. `assert True` is not an assertion.\n"
-        "- One line, runnable from the project root, no shell heredocs.\n"
+        "- One line, no shell heredocs.\n"
         "- Do not invent APIs the step does not export.\n")
     if os.name == "nt":
         # The measured repair answered a .tsx gate with `grep`, which this

@@ -988,9 +988,19 @@ The contract you wrote, to revise rather than start over:
 
 
 def interactive_reason(src: str) -> str | None:
-    """Which human-in-the-loop construct makes this contract unattendable."""
+    """Which human-in-the-loop construct makes this contract unattendable.
+
+    `input(` has to be a real call. Measured 2026-12-31: as text it is also
+    in `def test_whitespace_only_input(self)`, so a contract for a string
+    function was refused twice and a correct run failed with no evidence.
+    """
+    try:
+        called = {n.func.id for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    except (SyntaxError, ValueError):
+        called = set(re.findall(r"(?<![\w.])(?:raw_)?input(?=\()", src))
     for marker in _INTERACTIVE_MARKERS:
-        if marker in src:
+        if (marker[:-1] in called if marker.endswith("(") else marker in src):
             return marker
     return None
 
@@ -1122,10 +1132,16 @@ def _agentchanti_django_setup():
     if module is None:
         raise ModuleNotFoundError("No module named by "
                                   "DJANGO_SETTINGS_MODULE in manage.py")
-    sys.path.insert(0, str(found[0].parent))
+    site = found[0].parent
+    # The site never sees this folder on its path, so a same-named package
+    # here must not stand in for one of its apps while they are imported.
+    path = list(sys.path)
+    sys.path[:] = [str(site)] + [
+        p for p in path if site == here or Path(p or ".").resolve() != here]
     os.environ["DJANGO_SETTINGS_MODULE"] = module.group(1)
     import django
     django.setup()
+    sys.path[:] = [str(site)] + path
 
 
 _agentchanti_django_setup()
@@ -1135,11 +1151,19 @@ def setUpModule():
     global _agentchanti_runner, _agentchanti_databases
     from django.test.runner import DiscoverRunner
     _agentchanti_runner = DiscoverRunner(verbosity=0, interactive=False)
-    _agentchanti_runner.setup_test_environment()
+    try:
+        _agentchanti_runner.setup_test_environment()
+    except RuntimeError:
+        # The project's own test command collected this file and has
+        # already set everything up, databases included.
+        _agentchanti_runner = None
+        return
     _agentchanti_databases = _agentchanti_runner.setup_databases()
 
 
 def tearDownModule():
+    if _agentchanti_runner is None:
+        return
     _agentchanti_runner.teardown_databases(_agentchanti_databases)
     _agentchanti_runner.teardown_test_environment()
 
@@ -2378,7 +2402,7 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
                          identity_task: str = None,
                          max_repairs: int = 1,
                          final: bool = False,
-                         pending_targets=None,
+                         pending_targets=None, code_pending=False,
                          declared_exports=None):
     """Execute the seeded contract; repair it once if it cannot run.
 
@@ -2413,6 +2437,15 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
         return None                       # absent, or not ours to touch
     repairs_left = _REPAIR_STATE.get(path, 0) < max_repairs
     if not final and (not repairs_left or path in _JUDGED):
+        return None
+    if code_pending and not final:
+        # Unfinished code fails in as many ways as there are things not
+        # written yet. Measured over ten archived "crashes" (2026-12-31):
+        # nine were a function, module, page or tool a later step added,
+        # each paying for up to two repairs of a sound contract, some of
+        # which replaced it.
+        log.debug("[AcceptanceSeed] steps that write code are still to run "
+                  "— deferring the runnability check")
         return None
     # The FINAL check always runs it, whatever the mid-run bookkeeping says.
     # That costs nothing net: `run_pre_existing_tests` needs a fresh result

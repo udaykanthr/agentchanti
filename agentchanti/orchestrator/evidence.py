@@ -109,14 +109,22 @@ class Evidence:
     # Plan checks dropped as proven wrong (see workaround_files). The run
     # may still succeed, but never without saying which ones.
     set_aside: tuple = ()
+    # Plan checks whose crashing setup was rewritten (see gate_rewrite).
+    rewritten: int = 0
 
     @property
     def set_aside_note(self) -> str:
-        if not self.set_aside:
-            return ""
-        return (f"{len(self.set_aside)} plan check(s) set aside, because they "
+        notes = []
+        if self.set_aside:
+            notes.append(
+                f"{len(self.set_aside)} plan check(s) set aside, because they "
                 f"passed only with a file the plan never asked for: "
                 f"{'; '.join(self.set_aside)}.")
+        if self.rewritten:
+            notes.append(
+                f"{self.rewritten} plan check(s) crashed in their own setup, "
+                f"which was rewritten; what they assert is unchanged.")
+        return " ".join(notes)
 
     @property
     def headline(self) -> str:
@@ -137,7 +145,8 @@ class Evidence:
         if self.repaired:
             verdict += f" after {self.repaired} repair round(s)"
         line = f"Evidence: {verdict} ({self.kind}) — {self.detail}"
-        return f"{line} — {self.set_aside_note}" if self.set_aside else line
+        note = self.set_aside_note
+        return f"{line} — {note}" if note else line
 
 
 def _norm(path: str) -> str:
@@ -284,6 +293,24 @@ EMPTY_SUITE_RE = re.compile(
 )
 
 
+# The runner's own totals. They outrank the phrases above, which a failing
+# test may only be quoting. Measured 2026-12-31: a contract that runs pytest
+# itself failed on a file not written yet, its message quoted `no tests ran`,
+# and `2 failed, 140 passed` was reported as a suite nobody could find.
+_RAN_TESTS_RE = re.compile(
+    r"\b[1-9]\d* (?:tests? )?(?:passed|failed)\b"        # pytest, jest, cargo
+    r"|\bran [1-9]\d* tests?\b"                         # unittest
+    r"|\btests run: [1-9]"                               # maven
+    r"|^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$",         # go test
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def ran_some_tests(output: str) -> bool:
+    """True when the runner's totals say at least one test ran."""
+    return bool(_RAN_TESTS_RE.search(output or ""))
+
+
 def empty_suite_reason(output: str) -> Optional[str]:
     """Why this run proves nothing because it collected no tests, or None.
 
@@ -294,7 +321,7 @@ def empty_suite_reason(output: str) -> Optional[str]:
     pass for gates, and `_green_suites_contradicting` already refuses to
     let it overrule one.
     """
-    if EMPTY_SUITE_RE.search(output or ""):
+    if EMPTY_SUITE_RE.search(output or "") and not ran_some_tests(output):
         return ("it collected no tests, so it executed nothing and proves "
                 "nothing about the code in either direction")
     return None
