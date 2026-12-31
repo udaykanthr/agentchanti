@@ -85,8 +85,12 @@ _DESTRUCTIVE: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bgit\s+clean\s+-[a-z]*[dx]", re.I),
      "deletes untracked files, which on a greenfield run is every file "
      "the run has produced"),
-    (re.compile(r"\b(shutdown|reboot|logoff|Restart-Computer|Stop-Computer)\b",
-                re.I),
+    # As a command, not as a word: measured 2027-01-01, a headless launch
+    # check was refused for printing 'startup and shutdown successful'.
+    (re.compile(r"(?:^|[;&|(\n]|\bsudo\s|/c\s|system\(\s*['\"])\s*[\"']?"
+                r"(shutdown|reboot|logoff|Restart-Computer|Stop-Computer)\b"
+                r"(?!\s*[(=.])"
+                r"|\bshutdown(\.exe)?\s+[-/]\w", re.I),
      "ends the session or powers the machine down"),
     (re.compile(r"\b(mkfs\S*|diskpart)\b", re.I),
      "operates on a filesystem or partition table"),

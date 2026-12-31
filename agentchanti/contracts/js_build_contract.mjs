@@ -82,8 +82,12 @@ function runNonWebContract(app) {
   if (typeof pkg.main === "string") named.push(pkg.main);
   if (typeof pkg.bin === "string") named.push(pkg.bin);
   else if (pkg.bin && typeof pkg.bin === "object") named.push(...Object.values(pkg.bin));
+  // `"start": "node server.js"` names the entry point as plainly as `main`.
+  const started = /\bnode\s+(?:-\S+\s+)*([^\s&|;-][^\s&|;]*)/.exec(
+    (pkg.scripts && pkg.scripts.start) || "");
+  if (started) named.push(started[1]);
   for (const fallback of ["index.js", "index.mjs", "index.cjs", "main.js",
-                          "cli.js", "src/index.js"]) {
+                          "cli.js", "src/index.js", "server.js", "app.js"]) {
     named.push(fallback);
   }
   const entry = named
@@ -170,7 +174,32 @@ function findAnyPackage(root) {
   return null;
 }
 
-const app = findApp(ROOT);
+// A plain site has no build: the page is the source. Measured 2027-01-01, an
+// index.html with its own script and stylesheet failed with "no index.js was
+// found", so no plain website could pass. A program named by package.json
+// still wins, since a server may keep a page beside it.
+function findStaticSite(root) {
+  const manifest = findAnyPackage(root);
+  if (manifest && (manifest.pkg.main || manifest.pkg.bin
+                   || /\bnode\s/.test((manifest.pkg.scripts || {}).start || ""))) {
+    return null;
+  }
+  const dirs = [root, ...["public", "src", "site", "docs"].map(
+    (d) => path.join(root, d))];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory() && !SKIP.has(entry.name)) {
+      dirs.push(path.join(root, entry.name));
+    }
+  }
+  for (const dir of dirs) {
+    const page = path.join(dir, "index.html");
+    if (fs.existsSync(page)) return { dir, pkg: {}, page };
+  }
+  return null;
+}
+
+const built = findApp(ROOT);
+const app = built || findStaticSite(ROOT);
 if (app === null) {
   // No manifest at all is a legitimate shape for a small Node CLI - the
   // task asked for `node index.js`, not for a package.json - so the entry
@@ -183,13 +212,15 @@ if (app === null) {
 // ── 2. It builds. `shell: true` because npm is a .cmd on Windows.
 let buildOutput = "";
 try {
-  buildOutput = execSync("npm run build", {
-    cwd: app.dir,
-    encoding: "utf8",
-    timeout: 600000,
-    shell: true,
-    stdio: "pipe",
-  });
+  if (built) {
+    buildOutput = execSync("npm run build", {
+      cwd: app.dir,
+      encoding: "utf8",
+      timeout: 600000,
+      shell: true,
+      stdio: "pipe",
+    });
+  }
 } catch (error) {
   const detail = `${error.stdout || ""}${error.stderr || ""}`.slice(-1500);
   check(false, `the production build failed:\n${detail}`);
@@ -218,8 +249,8 @@ function collectHtml(dir, depth = 0) {
 
 const outputDirs = [".next/server/app", ".next/server/pages", "out", "dist",
                     "build", "public"].map((d) => path.join(app.dir, d));
-let html = [];
-for (const dir of outputDirs) html.push(...collectHtml(dir));
+let html = app.page ? [app.page] : [];
+for (const dir of app.page ? [] : outputDirs) html.push(...collectHtml(dir));
 // An error page is not the site. `not-found` matters as much as `404`:
 // measured, a page that rendered `null` PASSED this contract because
 // Next's 8.5KB `_not-found.html` was larger than the 6.4KB `index.html`
@@ -283,6 +314,38 @@ function bundleCopy(htmlFile, htmlText) {
     .map((m) => m[1])
     .filter((s) => !/^https?:/i.test(s));
   let total = 0;
+  // A canvas program draws its content, so it has little text to count.
+  const draws = (code) => /<canvas[\s>]/i.test(htmlText)
+    || /\.getContext\(\s*["'`](2d|webgl)/.test(code) ? 201 : 0;
+  // A plain page may hold its script inline, or import the rest of it.
+  const inline = [...htmlText.matchAll(
+    /<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  const count = (code) => {
+    // Literal strings of three or more words: headings, copy, labels —
+    // never minified identifiers.
+    for (const m of code.matchAll(/["'`]([^"'`<>{}\\]{12,200})["'`]/g)) {
+      if (m[1].trim().split(/\s+/).length >= 3) total += m[1].length;
+    }
+    if (code.trim().length > 200) total += draws(code);
+  };
+  if (app.page) {
+    inline.forEach(count);
+    const seen = new Set();
+    const follow = (file) => {
+      if (seen.has(file) || !fs.existsSync(file)) return;
+      seen.add(file);
+      const code = fs.readFileSync(file, "utf8");
+      count(code);
+      for (const m of code.matchAll(/(?:from|import)\s*["'](\.[^"']+)["']/g)) {
+        follow(path.resolve(path.dirname(file), m[1]));
+      }
+    };
+    for (const src of srcs) {
+      follow(path.join(src.startsWith("/") ? app.dir : base,
+                       src.replace(/[?#].*$/, "")));
+    }
+    return total;
+  }
   for (const src of srcs) {
     const candidates = [
       path.join(base, src.replace(/^\//, "")),
@@ -296,11 +359,7 @@ function bundleCopy(htmlFile, htmlText) {
       } catch {
         continue;
       }
-      // Literal strings of three or more words: headings, copy, labels —
-      // never minified identifiers.
-      for (const m of body.matchAll(/["'`]([^"'`<>{}\\]{12,200})["'`]/g)) {
-        if (m[1].trim().split(/\s+/).length >= 3) total += m[1].length;
-      }
+      count(body);
       break;
     }
   }
@@ -312,7 +371,7 @@ const serverRendered =
   /<(h1|main|header|section|article|nav)[\s>]/i.test(rendered);
 
 if (serverRendered) {
-  check(rendered.length > 500,
+  check(rendered.length > (app.page ? 200 : 500),
         `the largest emitted page is ${rendered.length} bytes — too small to be a page`);
   check(text.length > 50,
         `the emitted page renders only ${text.length} characters of text`);

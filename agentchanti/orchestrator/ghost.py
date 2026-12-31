@@ -360,6 +360,9 @@ class GhostPlan:
         ghost.carried = {sid for sid in carried_step_ids if sid in ghost.steps}
         ghost._mark_carried_inapplicable()
         ghost._capture_pre_state()
+        # Built from a feature list, which names no files on purpose.
+        ghost.from_checklist = any(
+            getattr(step, "checklist", None) for step in steps or ())
         return ghost
 
     def _mark_carried_inapplicable(self) -> None:
@@ -904,7 +907,9 @@ class GhostPlan:
         # wrote, and repeating it per file buries the fact that matters —
         # that the whole file layer of this check was never armed.
         _writes = self.unplanned_writes(tracked_files)
-        if _writes and not self._declares_a_file():
+        if getattr(self, "from_checklist", False):
+            pass
+        elif _writes and not self._declares_a_file():
             shown = ", ".join(_writes[:6])
             more = f", +{len(_writes) - 6} more" if len(_writes) > 6 else ""
             out.append(Disagreement(

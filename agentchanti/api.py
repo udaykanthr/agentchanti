@@ -109,12 +109,22 @@ def run_task(
     if working_dir:
         os.chdir(working_dir)
 
-    try:
+    from .orchestrator import checklist
+
+    def run() -> TaskResult:
         return _run_task_impl(
             task, provider=provider, model=model, embed_model=embed_model,
             language=language, no_embeddings=no_embeddings,
             no_git=no_git, no_kb=no_kb, auto=auto, config_path=config_path,
         )
+
+    try:
+        checklist.reset()
+        result = run()
+        if (not result.success and checklist.should_fall_back()
+                and checklist.set_aside(os.getcwd())):
+            result = run()               # planned step by step this time
+        return result
     finally:
         os.chdir(original_dir)
 
@@ -136,6 +146,9 @@ def _run_task_impl(
     # Detect language
     if not language:
         language = detect_language_from_task(task) or detect_language()
+        _language_named = bool(detect_language_from_task(task))
+    else:
+        _language_named = True
 
     # Load custom language backends from config
     if cfg.LANGUAGE_BACKENDS:
@@ -366,177 +379,211 @@ def _run_task_impl(
         _logger.info("[MCP] intent analysis and planner told about %d "
                      "external tool(s)", len(_mcp.definitions()))
 
-    analysis_context = planner.pre_analyze(
-        task,
-        source_files=source_files,
-        kb_context_builder=kb_context_builder,
-        knowledge_base=knowledge_base,
-        test_analysis=test_analysis,
-        language=language,
-        intent_agent=intent_agent,
-        search_agent=search_agent,
-        subproject_cwd=_api_subproject,
-        external_tools=_tool_summary,
-        executor=executor,
-    )
-    if analysis_context:
-        planner_context = analysis_context + "\n\n" + planner_context
-
-    # ── QUESTION short-circuit ────────────────────────────────────────────────
-    # The IntentAgent already produced the answer — no planner call needed.
-    if getattr(planner, '_is_question_task', False):
-        _answer = getattr(planner, '_question_answer', '')
-        return TaskResult(success=True, answer=_answer)
-
-    # Record whether the RAW task asks for tests before enrichment replaces
-    # it (see cli.py — the enriched spec routinely adds testing language).
-    from .language import task_requests_tests
-    memory._task_requests_tests = task_requests_tests(task)
-
-    # Update task if IntentAgent enriched it during pre_analyze
-    task = getattr(planner, '_enriched_task', task)
-    intent_spec = parse_intent_spec(task)
-
-    # ── Filtered KB injection ─────────────────────────────────────────────────
-    if knowledge_base and knowledge_base.size > 0:
-        import re as _re_kb
-        from .orchestrator.cli import _parse_kb_topics
-        _kb_topics: list[str] = _parse_kb_topics(task, _re_kb)
-        kb_ctx = (
-            knowledge_base.format_for_task(_kb_topics)
-            if _kb_topics
-            else knowledge_base.format_stack_only()
-        )
-        if kb_ctx:
-            planner_context += f"\n\n{kb_ctx}"
-
-    # Apply LLM-corrected language (set by pre_analyze when heuristics were wrong)
-    _llm_detected = getattr(planner, '_detected_language', None)
-    if _llm_detected and _llm_detected != language:
-        import logging as _lg
-        _lg.getLogger(__name__).info(
-            "Language corrected during pre-analysis by %s: %s → %s",
-            getattr(planner, "_language_source", "the LLM"),
-            language, _llm_detected,
-        )
-        language = _llm_detected
-        coder.role = f"Write clean {get_language_name(language)} code for a single step."
-
-    # Propagate task briefing to memory so all downstream agents can use it
-    _briefing_text = getattr(planner, '_task_briefing', '')
-    if _briefing_text:
-        memory._task_briefing = _briefing_text
-
-    if _tool_summary:
-        planner_context += "\n\n" + _tool_summary
-
-    # Plan
-    plan = planner.process(task, context=planner_context, language=language,
-                           plan_mode=getattr(cfg, "PLAN_MODE", "content"))
-
-    # ── Parse plan: try structured format first, fall back to legacy ──
-    from .orchestrator.plan_step import (
-        parse_structured_plan, is_structured_plan, validate_plan,
-        fix_nested_workspace_collision,
-        fix_import_dependencies,
-        project_file_reader,
-        steps_as_text_list, steps_dependencies_dict,
-        from_legacy_steps, parse_heuristic_plan, PlanStep,
-        reclassify_manifest_steps,
-    )
-    plan_steps: list[PlanStep] | None = None
-
-    _is_structured = is_structured_plan(plan)
-    _logger.info("[Plan] Structured plan detected: %s", _is_structured)
-    if _is_structured:
-        plan_steps = parse_structured_plan(plan)
-        if plan_steps:
-            _logger.info(
-                "[Plan] Parsed %d structured steps: %s",
-                len(plan_steps),
-                [(s.id, s.step_type, s.index) for s in plan_steps],
-            )
-            errors = validate_plan(plan_steps)
-            if errors:
-                _logger.warning("[Plan] Validation warnings: %s", errors)
-            ws_fixes = fix_nested_workspace_collision(plan_steps)
-            if ws_fixes:
-                _logger.info("[Plan] Auto-fixed workspace collision: %s", ws_fixes)
-            dep_fixes = fix_import_dependencies(plan_steps, read_file=project_file_reader)
-            if dep_fixes:
-                _logger.info("[Plan] Auto-fixed import dependencies: %s", dep_fixes)
-            steps = steps_as_text_list(plan_steps)
-            dependencies = steps_dependencies_dict(plan_steps)
-        else:
-            _logger.warning("[Plan] Structured parse returned 0 steps, falling back to legacy")
-
-    if plan_steps is None:
-        # Heuristic fallback: handles weaker LLMs that output markdown headers
-        # with **Key:** value metadata instead of the --STEP format.
-        heuristic_steps = parse_heuristic_plan(plan)
-        if heuristic_steps:
-            _logger.info(
-                "[Plan] Heuristic parser extracted %d steps from non-standard format",
-                len(heuristic_steps),
-            )
-            dep_fixes = fix_import_dependencies(heuristic_steps, read_file=project_file_reader)
-            if dep_fixes:
-                _logger.info("[Plan] Auto-fixed import dependencies: %s", dep_fixes)
-            plan_steps = heuristic_steps
-            steps = steps_as_text_list(plan_steps)
-            dependencies = steps_dependencies_dict(plan_steps)
-
-    if plan_steps is None:
-        _logger.info("[Plan] Using legacy step parser (no structured plan)")
-        # Legacy numbered-list parsing
-        raw_steps = executor.parse_plan_steps(plan)
-        if not raw_steps:
-            return TaskResult(success=False, error="Could not parse any steps from the plan.")
-        steps, dependencies = executor.parse_step_dependencies(raw_steps)
-
-    # ── Truncation guard ──
-    # A plan can parse cleanly yet be a stub (planner ran out of output
-    # tokens mid-plan). The library path is single-shot, so surface it
-    # loudly rather than shipping the stub silently. (The CLI re-plans.)
-    from .orchestrator.plan_step import plan_looks_truncated as _plan_truncated
-    _prov_trunc = getattr(getattr(planner, "llm_client", None),
-                          "_last_truncated", False)
-    _struct_trunc, _trunc_why = _plan_truncated(plan, plan_steps)
-    if _struct_trunc or (_prov_trunc and "==END==" not in (plan or "")):
-        _logger.warning(
-            "[Plan] Plan looks truncated (%s) — proceeding, but it may be "
-            "incomplete; downstream recovery will have to backfill missing "
-            "files", _trunc_why or "planner hit its output-token limit")
-
-    # Post-plan optimization
-    from .orchestrator.plan_optimizer import optimize_plan, optimize_structured_plan
-
-    if plan_steps is not None:
-        # Structured path: optimize directly on PlanStep objects,
-        # preserving step_type, target_files, exports, imports_from, command
-        plan_steps = optimize_structured_plan(
-            plan_steps, knowledge_base=knowledge_base,
-            kb_context_builder=kb_context_builder,
-            language=language)
-        # Rebuild legacy views for downstream display/compat
+    # A new project, or a new feature, is built from an agreed feature list
+    # in one conversation, as in cli.py.
+    from .orchestrator import checklist as _checklist
+    _new_project = not _has_project_config and not source_files
+    _built_from = None
+    if _checklist.eligible(task, _new_project, cfg, coder.llm_client):
+        from .orchestrator.agent_loop import build_step_tools as _build_tools
+        from .snapshot import take_snapshot
+        _built_from = _checklist.propose(
+            task, coder.llm_client, new_project=_new_project,
+            language=(language if not _new_project or _language_named
+                      else None),
+            project_context=project_context,
+            external_tools=_tool_summary,
+            tools=_build_tools(executor, memory,
+                               kb_context_builder=kb_context_builder),
+            snapshot=take_snapshot("."))
+    if _built_from is not None:
+        from .language import task_requests_tests
+        from .orchestrator.plan_step import (
+            steps_as_text_list, steps_dependencies_dict)
+        _briefing_text = ""
+        plan_steps, _agreed = _built_from
+        memory._task_requests_tests = task_requests_tests(task)
+        task = (f"{task}\n\nAGREED SPECIFICATION (the code follows it):\n"
+                f"{_agreed['spec']}")
+        intent_spec = None
+        if _new_project and _agreed["language"]:
+            language = _agreed["language"]
+            coder.role = (f"Write clean {get_language_name(language)} code "
+                          "for a single step.")
         steps = steps_as_text_list(plan_steps)
         dependencies = steps_dependencies_dict(plan_steps)
     else:
-        # Legacy path: optimize on list[str]
-        steps, dependencies = optimize_plan(
-            steps, knowledge_base=knowledge_base,
+        analysis_context = planner.pre_analyze(
+            task,
+            source_files=source_files,
             kb_context_builder=kb_context_builder,
-            dependencies=dependencies,
-            language=language)
-        plan_steps = from_legacy_steps(steps, dependencies)
+            knowledge_base=knowledge_base,
+            test_analysis=test_analysis,
+            language=language,
+            intent_agent=intent_agent,
+            search_agent=search_agent,
+            subproject_cwd=_api_subproject,
+            external_tools=_tool_summary,
+            executor=executor,
+        )
+        if analysis_context:
+            planner_context = analysis_context + "\n\n" + planner_context
 
-    # Reclassify CODE steps targeting only protected dependency manifests
-    # (package.json, requirements.txt, etc.) as CMD install steps so the
-    # package manager does the safe, atomic update instead of the LLM write
-    # being silently blocked by the protected-file guard.
-    plan_steps = reclassify_manifest_steps(plan_steps)
-    steps = steps_as_text_list(plan_steps)
-    dependencies = steps_dependencies_dict(plan_steps)
+        # ── QUESTION short-circuit ────────────────────────────────────────────────
+        # The IntentAgent already produced the answer — no planner call needed.
+        if getattr(planner, '_is_question_task', False):
+            _answer = getattr(planner, '_question_answer', '')
+            return TaskResult(success=True, answer=_answer)
+
+        # Record whether the RAW task asks for tests before enrichment replaces
+        # it (see cli.py — the enriched spec routinely adds testing language).
+        from .language import task_requests_tests
+        memory._task_requests_tests = task_requests_tests(task)
+
+        # Update task if IntentAgent enriched it during pre_analyze
+        task = getattr(planner, '_enriched_task', task)
+        intent_spec = parse_intent_spec(task)
+
+        # ── Filtered KB injection ─────────────────────────────────────────────────
+        if knowledge_base and knowledge_base.size > 0:
+            import re as _re_kb
+            from .orchestrator.cli import _parse_kb_topics
+            _kb_topics: list[str] = _parse_kb_topics(task, _re_kb)
+            kb_ctx = (
+                knowledge_base.format_for_task(_kb_topics)
+                if _kb_topics
+                else knowledge_base.format_stack_only()
+            )
+            if kb_ctx:
+                planner_context += f"\n\n{kb_ctx}"
+
+        # Apply LLM-corrected language (set by pre_analyze when heuristics were wrong)
+        _llm_detected = getattr(planner, '_detected_language', None)
+        if _llm_detected and _llm_detected != language:
+            import logging as _lg
+            _lg.getLogger(__name__).info(
+                "Language corrected during pre-analysis by %s: %s → %s",
+                getattr(planner, "_language_source", "the LLM"),
+                language, _llm_detected,
+            )
+            language = _llm_detected
+            coder.role = f"Write clean {get_language_name(language)} code for a single step."
+
+        # Propagate task briefing to memory so all downstream agents can use it
+        _briefing_text = getattr(planner, '_task_briefing', '')
+        if _briefing_text:
+            memory._task_briefing = _briefing_text
+
+        if _tool_summary:
+            planner_context += "\n\n" + _tool_summary
+
+        # Plan
+        plan = planner.process(task, context=planner_context, language=language,
+                               plan_mode=getattr(cfg, "PLAN_MODE", "content"))
+
+        # ── Parse plan: try structured format first, fall back to legacy ──
+        from .orchestrator.plan_step import (
+            parse_structured_plan, is_structured_plan, validate_plan,
+            fix_nested_workspace_collision,
+            fix_import_dependencies,
+            project_file_reader,
+            steps_as_text_list, steps_dependencies_dict,
+            from_legacy_steps, parse_heuristic_plan, PlanStep,
+            reclassify_manifest_steps,
+        )
+        plan_steps: list[PlanStep] | None = None
+
+        _is_structured = is_structured_plan(plan)
+        _logger.info("[Plan] Structured plan detected: %s", _is_structured)
+        if _is_structured:
+            plan_steps = parse_structured_plan(plan)
+            if plan_steps:
+                _logger.info(
+                    "[Plan] Parsed %d structured steps: %s",
+                    len(plan_steps),
+                    [(s.id, s.step_type, s.index) for s in plan_steps],
+                )
+                errors = validate_plan(plan_steps)
+                if errors:
+                    _logger.warning("[Plan] Validation warnings: %s", errors)
+                ws_fixes = fix_nested_workspace_collision(plan_steps)
+                if ws_fixes:
+                    _logger.info("[Plan] Auto-fixed workspace collision: %s", ws_fixes)
+                dep_fixes = fix_import_dependencies(plan_steps, read_file=project_file_reader)
+                if dep_fixes:
+                    _logger.info("[Plan] Auto-fixed import dependencies: %s", dep_fixes)
+                steps = steps_as_text_list(plan_steps)
+                dependencies = steps_dependencies_dict(plan_steps)
+            else:
+                _logger.warning("[Plan] Structured parse returned 0 steps, falling back to legacy")
+
+        if plan_steps is None:
+            # Heuristic fallback: handles weaker LLMs that output markdown headers
+            # with **Key:** value metadata instead of the --STEP format.
+            heuristic_steps = parse_heuristic_plan(plan)
+            if heuristic_steps:
+                _logger.info(
+                    "[Plan] Heuristic parser extracted %d steps from non-standard format",
+                    len(heuristic_steps),
+                )
+                dep_fixes = fix_import_dependencies(heuristic_steps, read_file=project_file_reader)
+                if dep_fixes:
+                    _logger.info("[Plan] Auto-fixed import dependencies: %s", dep_fixes)
+                plan_steps = heuristic_steps
+                steps = steps_as_text_list(plan_steps)
+                dependencies = steps_dependencies_dict(plan_steps)
+
+        if plan_steps is None:
+            _logger.info("[Plan] Using legacy step parser (no structured plan)")
+            # Legacy numbered-list parsing
+            raw_steps = executor.parse_plan_steps(plan)
+            if not raw_steps:
+                return TaskResult(success=False, error="Could not parse any steps from the plan.")
+            steps, dependencies = executor.parse_step_dependencies(raw_steps)
+
+        # ── Truncation guard ──
+        # A plan can parse cleanly yet be a stub (planner ran out of output
+        # tokens mid-plan). The library path is single-shot, so surface it
+        # loudly rather than shipping the stub silently. (The CLI re-plans.)
+        from .orchestrator.plan_step import plan_looks_truncated as _plan_truncated
+        _prov_trunc = getattr(getattr(planner, "llm_client", None),
+                              "_last_truncated", False)
+        _struct_trunc, _trunc_why = _plan_truncated(plan, plan_steps)
+        if _struct_trunc or (_prov_trunc and "==END==" not in (plan or "")):
+            _logger.warning(
+                "[Plan] Plan looks truncated (%s) — proceeding, but it may be "
+                "incomplete; downstream recovery will have to backfill missing "
+                "files", _trunc_why or "planner hit its output-token limit")
+
+        # Post-plan optimization
+        from .orchestrator.plan_optimizer import optimize_plan, optimize_structured_plan
+
+        if plan_steps is not None:
+            # Structured path: optimize directly on PlanStep objects,
+            # preserving step_type, target_files, exports, imports_from, command
+            plan_steps = optimize_structured_plan(
+                plan_steps, knowledge_base=knowledge_base,
+                kb_context_builder=kb_context_builder,
+                language=language)
+            # Rebuild legacy views for downstream display/compat
+            steps = steps_as_text_list(plan_steps)
+            dependencies = steps_dependencies_dict(plan_steps)
+        else:
+            # Legacy path: optimize on list[str]
+            steps, dependencies = optimize_plan(
+                steps, knowledge_base=knowledge_base,
+                kb_context_builder=kb_context_builder,
+                dependencies=dependencies,
+                language=language)
+            plan_steps = from_legacy_steps(steps, dependencies)
+
+        # Reclassify CODE steps targeting only protected dependency manifests
+        # (package.json, requirements.txt, etc.) as CMD install steps so the
+        # package manager does the safe, atomic update instead of the LLM write
+        # being silently blocked by the protected-file guard.
+        plan_steps = reclassify_manifest_steps(plan_steps)
+        steps = steps_as_text_list(plan_steps)
+        dependencies = steps_dependencies_dict(plan_steps)
 
     # ── Project analysis phase ──────────────────────────────────
     # Build structured ProjectContext from static analysis (zero LLM cost).

@@ -4736,6 +4736,11 @@ def _handle_code_step_impl(step_text: str, coder: CoderAgent, reviewer: Reviewer
         display.step_info(step_idx, "Agent loop: executing step with tools")
         tools = build_step_tools(executor, memory,
                                  kb_context_builder=kb_context_builder)
+        if getattr(plan_step, "checklist", None):
+            from .checklist import run_build_step
+            return run_build_step(coder.llm_client, tools, plan_step,
+                                  step_text, task, executor,
+                                  display=display, step_idx=step_idx)
         loop_context = memory.summary()
         _brief = _plan_step_brief(plan_step)
         if _brief:

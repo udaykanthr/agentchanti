@@ -67,6 +67,10 @@ class PlanStep:
     # Which files should import this step's target file (plan-declared or derived)
     imported_by: list[str] = field(default_factory=list)
 
+    # Set when the step builds from an agreed feature list instead of a plan
+    # (see checklist.py).
+    checklist: Optional[dict] = None
+
     # Legacy compat: 0-based integer index assigned after parsing
     index: int = -1
 
@@ -95,6 +99,8 @@ class PlanStep:
             d["imported_by"] = list(self.imported_by)
         if self.verify_cmd:
             d["verify_cmd"] = self.verify_cmd
+        if self.checklist:
+            d["checklist"] = dict(self.checklist)
         return d
 
     @classmethod
@@ -117,6 +123,7 @@ class PlanStep:
             imported_by=d.get("imported_by", []),
             index=d.get("index", -1),
             verify_cmd=d.get("verify_cmd"),
+            checklist=d.get("checklist"),
         )
 
 

@@ -239,7 +239,13 @@ def main():
     try:
         # Early returns inside _main_impl (--version, kb subcommand, an
         # aborted prompt) yield None, which stays 0.
+        from . import checklist as _checklist
+        _checklist.reset()
         exit_code = _main_impl() or 0
+        if exit_code == _checklist.FALLBACK:
+            # Its files were set aside; the same task runs once more, planned
+            # step by step.
+            exit_code = _main_impl() or 0
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
         sys.exit(130)
@@ -1100,7 +1106,7 @@ def _main_impl():
     # happen; this decides what can be undone, and it must not depend on
     # the premise the plan is about to be built on.
     from ..snapshot import take_snapshot
-    take_snapshot(".")
+    _pre_run_snapshot = take_snapshot(".")
 
     scan_result = scan_project(".")
     source_files = collect_source_files(".")
@@ -1519,595 +1525,634 @@ def _main_impl():
             log.info("[MCP] intent analysis and planner told about %d "
                      "external tool(s)", len(_mcp.definitions()))
 
-        analysis_context = planner.pre_analyze(
-            args.task,
-            source_files=source_files,
-            kb_context_builder=kb_context_builder,
-            knowledge_base=knowledge_base,
-            test_analysis=test_analysis,
-            language=language,
-            baseline_passing_files=getattr(
-                _pre_mem_local, '_tester_baseline_passing_files', None),
-            baseline_failing_files=getattr(
-                _pre_mem_local, '_tester_baseline_failing_files', None),
-            search_agent=search_agent,
-            intent_agent=intent_agent,
-            cli_display=display,
-            subproject_cwd=_intent_subproject,
-            external_tools=_tool_summary,
-            executor=executor,
-        )
-        if analysis_context:
-            planner_context = analysis_context + "\n\n" + planner_context
-
-        # ── QUESTION short-circuit ────────────────────────────────────────────
-        # If IntentAgent classified the task as QUESTION, the answer is already
-        # in the REQUIREMENTS_SPEC.  Skip briefing, global KB, and the planner.
-        if getattr(planner, '_is_question_task', False):
-            _answer = getattr(planner, '_question_answer', '')
-            if _answer:
-                print(f"\n{'─' * 60}")
-                print(_answer)
-                print(f"{'─' * 60}\n")
-            display.finish()
-            return
-
-        # Record whether the RAW task asks for tests before enrichment
-        # replaces it — the enriched spec routinely adds testing language,
-        # so this must be decided now. Parked on args because memory does
-        # not exist yet on the fresh path (it is created after planning);
-        # it is copied onto memory at creation time below.
-        from ..language import task_requests_tests
-        args._raw_task_requests_tests = task_requests_tests(args.task)
-
-        # The user's own words, kept before enrichment overwrites them.
-        # The acceptance seed fingerprints the task to decide whether a
-        # contract on disk was written for THIS task, and the enriched
-        # spec is LLM output — it varies between runs of the identical
-        # prompt, so fingerprinting it would re-seed on every run and
-        # replace a contract that was perfectly good. Only the raw text
-        # is stable enough to answer "is this the same task".
-        args._raw_task = args.task
-
-        # Update task if IntentAgent enriched it during pre_analyze
-        args.task = getattr(planner, '_enriched_task', args.task)
-        intent_spec = parse_intent_spec(args.task)
-
-        # ── Filtered KB injection ─────────────────────────────────────────────
-        # Parse "KB topics:" from the REQUIREMENTS_SPEC the IntentAgent just
-        # produced.  Use those topics to filter knowledge_base entries so the
-        # planner only sees docs relevant to this specific task — not the full
-        # 83-entry dump which includes irrelevant framework docs and old fixes.
-        if knowledge_base and knowledge_base.size > 0:
-            import re as _re_kb
-            _kb_topics: list[str] = []
-            _kb_topics = _parse_kb_topics(args.task, _re_kb)
-
-            if _kb_topics:
-                # Targeted injection: only entries whose text overlaps with the
-                # stated topics.  Always include the stack summary (1 entry).
-                kb_context = knowledge_base.format_for_task(_kb_topics)
-                log.info(
-                    "Filtered KB injection: topics=%s", _kb_topics,
-                )
-            else:
-                # "none" or no KB topics field → inject only stack + packages
-                # (no patterns/fixes which tend to be task-specific noise).
-                kb_context = knowledge_base.format_stack_only()
-                log.info("KB topics: none — injecting stack summary only")
-
-            if kb_context:
-                planner_context += f"\n\n{kb_context}"
-
-        log.info("[Planning] Pre-analysis context injected")
-
-        # Apply LLM-corrected language (set by pre_analyze when heuristics were wrong)
-        _llm_detected = getattr(planner, '_detected_language', None)
-        if _llm_detected and _llm_detected != language:
-            log.info(
-                "Language corrected during pre-analysis by %s: %s → %s (%s)",
-                getattr(planner, "_language_source", "the LLM"),
-                language, _llm_detected, get_language_name(_llm_detected),
-            )
-            language = _llm_detected
-            # Re-describe coder agent role with the corrected language
-            coder.role = f"Write clean {get_language_name(language)} code for a single step."
-
-        # The planner has never seen a tool definition: `chat(messages,
-        # tools=...)` is called in exactly one place, the agent loop, so the
-        # plan is formed without knowing external tools exist and the loop
-        # then executes a strategy chosen before they were visible. Measured
-        # 2026-10-05 against a live Blender MCP server: five tools offered to
-        # the loop, `execute_blender_code` among them, and the run called
-        # run_command / read_file / write_file / edit_file — never one of the
-        # five, because the plan already said "write a script".
-        #
-        # Appended once, here, rather than at each planner.process call: both
-        # of those sit inside loops (the retry loop and the interactive
-        # approval loop), and `+=` there would repeat the whole summary on
-        # every re-plan. Empty when nothing is configured, so an ordinary
-        # run's planner prompt is byte-identical.
-        if _tool_summary:
-            planner_context += "\n\n" + _tool_summary
-
-        MAX_PLAN_RETRIES = 3
-        plan = None
-        raw_steps = None
-        # The previous attempt's steps, kept so a re-plan cannot silently
-        # weaken a gate it was never asked to touch. See
-        # plan_step.carry_forward_strong_gates.
-        _previous_plan_steps: list = []
-        # The complete head of a plan the output cap cut, kept so the next
-        # call only has to produce the rest (see plan_continuation_note).
-        _plan_prefix: str | None = None
-
-        for plan_attempt in range(1, MAX_PLAN_RETRIES + 1):
-            display.show_status(
-                f"Requesting steps from planner...{f' (retry {plan_attempt})' if plan_attempt > 1 else ''}"
-            )
-            try:
-                plan = planner.process(args.task, context=planner_context,
-                                       language=language,
-                                       plan_mode=getattr(cfg, "PLAN_MODE",
-                                                         "content"))
-                if _plan_prefix:
-                    from .plan_step import (merge_plan_continuation,
-                                            parse_structured_plan)
-                    plan = merge_plan_continuation(_plan_prefix, plan)
-                    _plan_prefix = None
-                    log.info("[Plan] Merged the continuation onto the %d "
-                             "step(s) kept from the cut-off plan",
-                             len(parse_structured_plan(plan) or []))
-            except LLMError as exc:
-                # A model that spends its whole output budget on hidden
-                # reasoning returns nothing, every retry, deterministically
-                # (observed: minimax-m3:cloud, 3 x 16384 tokens, 7.5
-                # minutes, no plan).  That is a configuration problem the
-                # user can act on — a raw traceback tells them nothing
-                # about which model failed or what to change.
-                _model = getattr(llm_client, "model", "?")
-                _tries = getattr(llm_client, "max_retries", "?")
-                log.error("Planner produced no usable plan with model %s: %s",
-                          _model, exc)
-                if isinstance(exc, OutOfCreditError):
-                    print(f"\nPlanning stopped: {exc}")
-                    sys.exit(1)
-                print(f"\nPlanning failed: no usable response from "
-                      f"'{_model}' after {_tries} attempts.")
-                print(f"  Cause: {exc}")
-                print("  If this model reasons before answering, it may be "
-                      "spending its whole output budget on hidden thinking.")
-                print("  Try a larger max_output_tokens, or set a different "
-                      "planner model under `models:` in .agentchanti.yaml.")
-                sys.exit(1)
-            log.info(f"Plan (attempt {plan_attempt}):\n{plan}")
-
-            # ── Planner no-op signal ──
-            # If the planner determined the task is already satisfied it
-            # emits ==DONE== instead of steps.  Honour that and exit
-            # cleanly — unless the briefing itself demands a change, in
-            # which case the DONE is provably wrong: reject it and
-            # re-plan with the contradiction quoted back (observed twice:
-            # ==DONE== whose reason DESCRIBED the required one-line fix).
-            if "==DONE==" in plan:
-                _done_reason = ""
-                for _line in plan.splitlines():
-                    if _line.startswith("reason:"):
-                        _done_reason = _line[len("reason:"):].strip()
-                        break
-                from ..agents.planner import done_contradicted_by_briefing
-                # The briefing is only copied onto memory AFTER planning
-                # succeeds — at this point it lives on the planner.
-                _contradiction = done_contradicted_by_briefing(
-                    getattr(planner, "_task_briefing", "")
-                    or getattr(memory, "_task_briefing", "") or "")
-                if _contradiction and plan_attempt < MAX_PLAN_RETRIES:
-                    log.warning(
-                        "[Plan] ==DONE== rejected — the briefing requires "
-                        "a change: %s", _contradiction[:200])
-                    planner_context += (
-                        "\n\n[PLANNER CORRECTION] Your previous response "
-                        "was ==DONE==, but the change below is REQUIRED "
-                        "and has NOT been made:\n"
-                        f"{_contradiction}\n"
-                        "Emit a plan whose steps make this change. "
-                        "Do NOT output ==DONE==.")
-                    continue
-                _done_msg = _done_reason or "Task already satisfied — no changes needed."
-                log.info("[Plan] Planner signalled ==DONE==: %s", _done_msg)
-                display.show_status(_done_msg)
-                display.finish()
-                print(f"\n  ✓ {_done_msg}\n")
-                return
-
-            # ── 10. Parse steps + dependencies ──
+        # A new project, or a new feature, is built from an agreed feature
+        # list in one conversation instead of a plan of separate steps.
+        from . import checklist as _checklist
+        from .acceptance_seed import SEED_BASENAME as _seed_name
+        _new_project = not _has_project_config and not any(
+            os.path.basename(f) != _seed_name for f in source_files)
+        _built_from = None
+        if _checklist.eligible(args.task, _new_project, cfg, llm_client):
+            display.show_status("Agreeing the feature list...")
+            from .agent_loop import build_step_tools as _build_tools
+            _built_from = _checklist.propose(
+                args.task, llm_client, new_project=_new_project,
+                # Without a named language it is only the default guess.
+                language=(language if not _new_project or args.language
+                          or detect_language_from_task(args.task) else None),
+                project_context=project_context,
+                external_tools=_tool_summary,
+                tools=_build_tools(executor, FileMemory(),
+                                   kb_context_builder=kb_context_builder),
+                snapshot=_pre_run_snapshot)
+        if _built_from is not None:
+            from ..language import task_requests_tests
             from .plan_step import (
-                parse_structured_plan, is_structured_plan, validate_plan,
-                fix_nested_workspace_collision,
-                fix_import_dependencies, project_file_reader, check_gate_quality,
-                check_gate_consistency, repair_verify_commands,
-                carry_forward_strong_gates,
-                steps_as_text_list, steps_dependencies_dict,
-                from_legacy_steps, parse_heuristic_plan, PlanStep,
-                reclassify_manifest_steps, plan_looks_truncated,
-                plan_salvageable, route_blind_edits,
-                truncated_plan_prefix, plan_continuation_note,
-                scope_suite_gates,
+                fix_import_dependencies, is_structured_plan,
+                parse_structured_plan, project_file_reader,
+                steps_as_text_list, steps_dependencies_dict)
+            plan_steps_parsed, _agreed = _built_from
+            args._raw_task_requests_tests = task_requests_tests(args.task)
+            args._raw_task = args.task
+            args.task = (f"{args.task}\n\nAGREED SPECIFICATION (the code "
+                         f"follows it):\n{_agreed['spec']}")
+            intent_spec = None
+            if _new_project and _agreed["language"]:
+                language = _agreed["language"]
+                coder.role = (f"Write clean {get_language_name(language)} "
+                              "code for a single step.")
+            steps = steps_as_text_list(plan_steps_parsed)
+            dependencies = steps_dependencies_dict(plan_steps_parsed)
+        else:
+            analysis_context = planner.pre_analyze(
+                args.task,
+                source_files=source_files,
+                kb_context_builder=kb_context_builder,
+                knowledge_base=knowledge_base,
+                test_analysis=test_analysis,
+                language=language,
+                baseline_passing_files=getattr(
+                    _pre_mem_local, '_tester_baseline_passing_files', None),
+                baseline_failing_files=getattr(
+                    _pre_mem_local, '_tester_baseline_failing_files', None),
+                search_agent=search_agent,
+                intent_agent=intent_agent,
+                cli_display=display,
+                subproject_cwd=_intent_subproject,
+                external_tools=_tool_summary,
+                executor=executor,
             )
-            from .gate_safety import (
-                check_gate_safety, neutralize_destructive_gates,
-            )
-            plan_steps_parsed: list[PlanStep] | None = None
+            if analysis_context:
+                planner_context = analysis_context + "\n\n" + planner_context
 
-            _is_structured = is_structured_plan(plan)
-            log.info(f"[Plan] Structured plan detected: {_is_structured}")
-            if _is_structured:
-                plan_steps_parsed = parse_structured_plan(plan)
-                if plan_steps_parsed:
-                    log.info(
-                        f"[Plan] Parsed {len(plan_steps_parsed)} structured steps: "
-                        f"{[(s.id, s.step_type, s.index) for s in plan_steps_parsed]}"
-                    )
-                    # A re-plan is triggered by one unusable gate but
-                    # regenerates every step, so gates that were never in
-                    # question get rewritten too — and the planner has no
-                    # reason to preserve the strength of the ones it was
-                    # not asked about. Restore those before judging this
-                    # attempt, so a carried gate can also end the churn.
-                    if _previous_plan_steps:
-                        _kept = carry_forward_strong_gates(
-                            _previous_plan_steps, plan_steps_parsed)
-                        if _kept:
-                            log.info(
-                                "[Plan] Carried %d strong acceptance gate(s) "
-                                "across the re-plan: %s",
-                                len(_kept), ", ".join(_kept))
-                    # Remember the objects, not a copy: the in-place gate
-                    # repairs further down mutate these same steps, so the
-                    # next attempt inherits the best version of this one.
-                    _previous_plan_steps = plan_steps_parsed
-                    errors = validate_plan(plan_steps_parsed)
-                    if errors:
-                        log.warning(f"[Plan] Validation warnings: {errors}")
-                    ws_fixes = fix_nested_workspace_collision(plan_steps_parsed)
-                    if ws_fixes:
-                        log.info(f"[Plan] Auto-fixed workspace collision: {ws_fixes}")
-                    dep_fixes = fix_import_dependencies(plan_steps_parsed, read_file=project_file_reader)
-                    if dep_fixes:
-                        log.info(f"[Plan] Auto-fixed import dependencies: {dep_fixes}")
-                    blind_fixes = route_blind_edits(plan_steps_parsed)
-                    if blind_fixes:
-                        log.info(f"[Plan] Blind-edit routing: {blind_fixes}")
-
-                    # ── Target reachability ──
-                    # A gate can assert seven true things about a file the
-                    # application never loads. Observed: `src/App.css` was
-                    # imported by nothing (main.jsx loads only index.css),
-                    # so repeated "restyle the header" runs wrote a full
-                    # dark palette into a file Vite never bundled — twelve
-                    # `.site-header` rules in the source, one in the built
-                    # CSS, and no visible change across many runs while
-                    # every check stayed green.
-                    #
-                    # This replans rather than merely warning. It was
-                    # advisory for exactly one run, on the grounds that
-                    # the right repair varies — and that run proved the
-                    # point the wrong way round: the warning fired
-                    # correctly, nothing consumed it, the step edited the
-                    # dead file anyway, every gate went green and the UI
-                    # was unchanged for the fourth time. An advisory
-                    # nobody acts on is indistinguishable from silence.
-                    _reach_gaps: list[tuple[str, str]] = []
-                    try:
-                        from .reachability import unreachable_stylesheet_reason
-                        for _s in plan_steps_parsed:
-                            _why = unreachable_stylesheet_reason(
-                                _s, plan_steps_parsed, project_file_reader)
-                            if _why:
-                                _reach_gaps.append((_s.id, _why))
-                    except Exception as _reach_exc:      # never fail a run
-                        log.debug("[Plan] reachability check skipped: %s",
-                                  _reach_exc)
-
-                    if _reach_gaps and plan_attempt < MAX_PLAN_RETRIES:
-                        log.warning(
-                            "[Plan] %d step(s) target a file the app never "
-                            "loads — replanning: %s", len(_reach_gaps),
-                            ", ".join(sid for sid, _ in _reach_gaps))
-                        display.show_status(
-                            "Plan targets an unloaded stylesheet, retrying...")
-                        planner_context += (
-                            "\n\n[PLANNER CORRECTION] These steps edit a file "
-                            "the application never loads, so their work "
-                            "cannot reach the browser — the tests, the build "
-                            "and the smoke test will all still pass:\n"
-                            + "\n".join(f"  - step {sid}: {why}"
-                                        for sid, why in _reach_gaps)
-                            + "\n\nFix the TARGET, not the verify command. "
-                            "Either retarget the stylesheet the entry point "
-                            "actually imports, or add an explicit step that "
-                            "imports this one and declare that dependency. "
-                            "Re-emit the COMPLETE plan.")
-                        continue
-                    if _reach_gaps:
-                        log.warning(
-                            "[Plan] Proceeding after %d attempt(s) with %d "
-                            "step(s) targeting an unloaded file — their "
-                            "changes will not be visible: %s",
-                            MAX_PLAN_RETRIES, len(_reach_gaps),
-                            ", ".join(sid for sid, _ in _reach_gaps))
-
-                    # ── Acceptance-gate quality ──
-                    # A CODE step whose verify: only imports the module
-                    # cannot fail on wrong behaviour, which makes the whole
-                    # monotonic-gate machinery decorative. Observed: a
-                    # Pac-Man run shipped with three of four ghosts spawned
-                    # inside wall tiles — every gate green, smoke test
-                    # green, pipeline "Finished". Send the plan back with
-                    # the specific complaint rather than accepting gates
-                    # that can only ever pass.
-                    # A gate that damages the machine is judged FIRST and
-                    # separately. The other two checks read a gate as a
-                    # measurement and ask how good it is; this one asks
-                    # what else it does. Measured: a planner gate ending
-                    # `taskkill /im python.exe /f` force-killed every
-                    # python.exe on the box — the pipeline included — and
-                    # every existing check had passed it. See gate_safety.
-                    _gate_gaps = (check_gate_safety(plan_steps_parsed)
-                                  + check_gate_quality(plan_steps_parsed)
-                                  + check_gate_consistency(plan_steps_parsed))
-
-                    # Repair the offending lines before considering a
-                    # re-plan. A re-plan regenerates the whole decomposition
-                    # to fix one command — expensive, and it churns targets
-                    # and dependencies that were never in question.
-                    if _gate_gaps:
-                        _repaired = repair_verify_commands(
-                            plan_steps_parsed, _gate_gaps,
-                            getattr(planner, "llm_client", None), args.task)
-                        if _repaired:
-                            log.info(
-                                "[Plan] Repaired %d acceptance gate(s) "
-                                "in place (no re-plan): %s",
-                                len(_repaired), ", ".join(_repaired))
-                            # Re-judge rather than subtract: a replacement
-                            # can be substantive yet still assume the wrong
-                            # working directory, and that check reads the
-                            # whole plan, not one command.
-                            _gate_gaps = (
-                                check_gate_quality(plan_steps_parsed)
-                                + check_gate_consistency(plan_steps_parsed))
-
-                    if _gate_gaps and plan_attempt < MAX_PLAN_RETRIES:
-                        log.warning(
-                            "[Plan] %d step(s) have a verify: that cannot "
-                            "fail on wrong behaviour — replanning: %s",
-                            len(_gate_gaps),
-                            ", ".join(f"{sid} ({why})"
-                                      for sid, why in _gate_gaps))
-                        display.show_status(
-                            "Plan has import-only acceptance gates, "
-                            "retrying...")
-                        _by_id = {s.id: s for s in plan_steps_parsed}
-                        _detail = "\n".join(
-                            f"  - step {sid}: "
-                            f"`{getattr(_by_id.get(sid), 'verify_cmd', '')}`"
-                            f" — {why}"
-                            for sid, why in _gate_gaps)
-                        # Spelled out separately when a gate is unsafe
-                        # rather than merely weak: "assert a concrete
-                        # value" is not the correction for a command that
-                        # kills processes, and a planner told only that
-                        # will keep the destructive tail while making the
-                        # assertion stronger.
-                        _unsafe_ids = {sid for sid, _ in
-                                       check_gate_safety(plan_steps_parsed)}
-                        _safety_note = (
-                            "\n\nSteps " + ", ".join(sorted(_unsafe_ids)) +
-                            " are a different problem: their verify: RUNS A "
-                            "DESTRUCTIVE COMMAND. A gate is re-run after "
-                            "every later wave, so its side effects happen "
-                            "repeatedly. Never kill processes by name "
-                            "(taskkill /im, pkill, killall), delete trees "
-                            "(rm -rf, del /s, git clean), or reset the "
-                            "working tree. A gate must only observe. If you "
-                            "need to check that the app starts, assert it "
-                            "from inside a short python -c that imports and "
-                            "constructs it — do not launch a blocking "
-                            "process and kill it."
-                        ) if _unsafe_ids else ""
-                        planner_context += (
-                            "\n\n[PLANNER CORRECTION] These steps have a "
-                            "verify: command that passes as long as the "
-                            "file parses, so it can never detect wrong "
-                            "behaviour:\n" + _detail + _safety_note +
-                            "\n\nRewrite EVERY one of those verify: lines "
-                            "so it asserts a concrete value the step's "
-                            "description promises (or runs a test suite). "
-                            "Keep them single-line and runnable from the "
-                            "project root. Re-emit the COMPLETE plan.")
-                        continue
-                    if _gate_gaps:
-                        log.warning(
-                            "[Plan] Proceeding after %d attempt(s) with %d "
-                            "import-only gate(s) — these steps cannot fail "
-                            "on wrong behaviour: %s",
-                            MAX_PLAN_RETRIES, len(_gate_gaps),
-                            ", ".join(sid for sid, _ in _gate_gaps))
-
-                    # Backstop, on the accepted plan. Repair and re-plan
-                    # both get their chance above and both can fail — and
-                    # the branch immediately above deliberately proceeds
-                    # with gates that are still imperfect. That is right
-                    # for a weak gate and wrong for a destructive one:
-                    # there is no attempt count after which running
-                    # `taskkill /im python.exe /f` becomes acceptable.
-                    for _sid, _was, _why in neutralize_destructive_gates(
-                            plan_steps_parsed):
-                        log.warning(
-                            "[GateSafety] step %s: dropped the destructive "
-                            "tail of its verify: %s — was `%s`",
-                            _sid, _why, _was)
-
-                    # A step's gate measures THAT step. A bare `unittest -q`
-                    # collects the whole directory, including the seeded
-                    # contract the step may not edit — measured at 20 of a
-                    # run's 39 turns on a step whose own tests all passed.
-                    for _sid, _was, _now in scope_suite_gates(
-                            plan_steps_parsed):
-                        log.info(
-                            "[Plan] step %s: scoped its suite gate to the "
-                            "tests it writes — `%s` -> `%s`",
-                            _sid, _was, _now)
-
-                    raw_steps = steps_as_text_list(plan_steps_parsed)
-                else:
-                    log.warning("[Plan] Structured parse returned 0 steps, falling back")
-
-            if plan_steps_parsed is None:
-                # Heuristic fallback: handles weaker LLMs that output markdown
-                # headers with **Key:** value metadata instead of --STEP format.
-                heuristic_steps = parse_heuristic_plan(plan)
-                if heuristic_steps:
-                    log.info(
-                        f"[Plan] Heuristic parser extracted {len(heuristic_steps)} "
-                        f"steps from non-standard format"
-                    )
-                    dep_fixes = fix_import_dependencies(heuristic_steps, read_file=project_file_reader)
-                    if dep_fixes:
-                        log.info(f"[Plan] Auto-fixed import dependencies: {dep_fixes}")
-                    plan_steps_parsed = heuristic_steps
-                    raw_steps = steps_as_text_list(plan_steps_parsed)
-
-            if plan_steps_parsed is None:
-                log.info("[Plan] Using legacy step parser (no structured plan)")
-                raw_steps = executor.parse_plan_steps(plan)
-
-            if not raw_steps:
-                log.warning(f"Plan attempt {plan_attempt}: no steps parsed")
-                if plan_attempt < MAX_PLAN_RETRIES:
-                    continue
-                log.error("Could not parse any steps from the plan.")
-                print("\n  [ERROR] Could not parse any steps. Check the log file.\n")
+            # ── QUESTION short-circuit ────────────────────────────────────────────
+            # If IntentAgent classified the task as QUESTION, the answer is already
+            # in the REQUIREMENTS_SPEC.  Skip briefing, global KB, and the planner.
+            if getattr(planner, '_is_question_task', False):
+                _answer = getattr(planner, '_question_answer', '')
+                if _answer:
+                    print(f"\n{'─' * 60}")
+                    print(_answer)
+                    print(f"{'─' * 60}\n")
+                display.finish()
                 return
 
-            # ── Truncation guard ──
-            # A plan can parse cleanly yet be a stub: the planner ran out of
-            # output tokens mid-plan (observed: a 6-step plan for a ~15-file
-            # task, cut mid-step, that ran only because downstream recovery
-            # backfilled the missing files). Detect it and re-plan for a
-            # complete plan rather than shipping the stub silently. A
-            # structured plan that DID close with ==END== is trusted even if
-            # the cap flag fired (the cap likely hit trailing whitespace).
-            _prov_truncated = getattr(
-                getattr(planner, "llm_client", None), "_last_truncated", False)
-            _struct_truncated, _trunc_reason = plan_looks_truncated(
-                plan, plan_steps_parsed)
-            _has_end = "==END==" in (plan or "")
-            if _struct_truncated or (_prov_truncated and not _has_end):
-                _reason = _trunc_reason or "the planner hit its output-token limit"
-                # Salvage: only the ==END== marker is missing, the provider's
-                # output cap did NOT fire, and every parsed step is
-                # structurally complete — the plan is almost certainly whole.
-                # Re-planning here costs a full second generation and churns
-                # paths (an observed re-plan renamed the project directory).
-                if (not _prov_truncated and "==END==" in _reason
-                        and plan_salvageable(plan_steps_parsed)):
-                    log.warning(
-                        "[Plan] ==END== marker missing but all %d parsed "
-                        "steps are structurally complete — salvaging plan "
-                        "instead of re-planning",
-                        len(plan_steps_parsed or []))
-                elif plan_attempt < MAX_PLAN_RETRIES:
-                    # Continue rather than start again, when there is a
-                    # complete head to continue from: a planner that ran out
-                    # of room rewrites the same opening steps and can run out
-                    # in the same place. Measured 2026-09-23 on glm-5.3:cloud
-                    # with the cap already at 32,768 — three generations in a
-                    # row hit it, ~98k received tokens discarded.
-                    _prefix = truncated_plan_prefix(plan)
-                    _kept = parse_structured_plan(_prefix) if _prefix else None
-                    if _kept and len(_kept) >= 2:
-                        log.warning(
-                            "[Plan] Plan looks truncated (%s) — keeping the "
-                            "%d complete step(s) and asking the planner to "
-                            "continue from step %s",
-                            _reason, len(_kept), _kept[-1].id)
-                        display.show_status(
-                            f"Plan was cut off — keeping {len(_kept)} step(s) "
-                            f"and requesting the rest...")
-                        _plan_prefix = _prefix
-                        planner_context += plan_continuation_note(_kept)
-                        continue
-                    log.warning(
-                        "[Plan] Plan looks truncated (%s) — re-planning for a "
-                        "complete plan", _reason)
-                    display.show_status(
-                        "Plan was cut off — requesting a complete plan...")
-                    planner_context += (
-                        "\n\n[PLANNER CORRECTION] Your previous plan was CUT "
-                        f"OFF ({_reason}) and is INCOMPLETE. Produce the "
-                        "COMPLETE plan this time: keep each step description "
-                        "terse, include a step for every file the requirements "
-                        "name, and finish with the ==END== marker.")
-                    continue
+            # Record whether the RAW task asks for tests before enrichment
+            # replaces it — the enriched spec routinely adds testing language,
+            # so this must be decided now. Parked on args because memory does
+            # not exist yet on the fresh path (it is created after planning);
+            # it is copied onto memory at creation time below.
+            from ..language import task_requests_tests
+            args._raw_task_requests_tests = task_requests_tests(args.task)
+
+            # The user's own words, kept before enrichment overwrites them.
+            # The acceptance seed fingerprints the task to decide whether a
+            # contract on disk was written for THIS task, and the enriched
+            # spec is LLM output — it varies between runs of the identical
+            # prompt, so fingerprinting it would re-seed on every run and
+            # replace a contract that was perfectly good. Only the raw text
+            # is stable enough to answer "is this the same task".
+            args._raw_task = args.task
+
+            # Update task if IntentAgent enriched it during pre_analyze
+            args.task = getattr(planner, '_enriched_task', args.task)
+            intent_spec = parse_intent_spec(args.task)
+
+            # ── Filtered KB injection ─────────────────────────────────────────────
+            # Parse "KB topics:" from the REQUIREMENTS_SPEC the IntentAgent just
+            # produced.  Use those topics to filter knowledge_base entries so the
+            # planner only sees docs relevant to this specific task — not the full
+            # 83-entry dump which includes irrelevant framework docs and old fixes.
+            if knowledge_base and knowledge_base.size > 0:
+                import re as _re_kb
+                _kb_topics: list[str] = []
+                _kb_topics = _parse_kb_topics(args.task, _re_kb)
+
+                if _kb_topics:
+                    # Targeted injection: only entries whose text overlaps with the
+                    # stated topics.  Always include the stack summary (1 entry).
+                    kb_context = knowledge_base.format_for_task(_kb_topics)
+                    log.info(
+                        "Filtered KB injection: topics=%s", _kb_topics,
+                    )
                 else:
-                    log.error(
-                        "[Plan] Plan still truncated after %d attempts — "
-                        "proceeding with a possibly-incomplete plan (%s)",
-                        MAX_PLAN_RETRIES, _reason)
-                    display.show_status(
-                        "Warning: plan may be incomplete (planner output was "
-                        "truncated).")
+                    # "none" or no KB topics field → inject only stack + packages
+                    # (no patterns/fixes which tend to be task-specific noise).
+                    kb_context = knowledge_base.format_stack_only()
+                    log.info("KB topics: none — injecting stack summary only")
 
-            # Validate plan quality — skip for structured plans, which are
-            # already validated by validate_plan() above and whose step
-            # descriptions don't populate the legacy text list reliably.
+                if kb_context:
+                    planner_context += f"\n\n{kb_context}"
+
+            log.info("[Planning] Pre-analysis context injected")
+
+            # Apply LLM-corrected language (set by pre_analyze when heuristics were wrong)
+            _llm_detected = getattr(planner, '_detected_language', None)
+            if _llm_detected and _llm_detected != language:
+                log.info(
+                    "Language corrected during pre-analysis by %s: %s → %s (%s)",
+                    getattr(planner, "_language_source", "the LLM"),
+                    language, _llm_detected, get_language_name(_llm_detected),
+                )
+                language = _llm_detected
+                # Re-describe coder agent role with the corrected language
+                coder.role = f"Write clean {get_language_name(language)} code for a single step."
+
+            # The planner has never seen a tool definition: `chat(messages,
+            # tools=...)` is called in exactly one place, the agent loop, so the
+            # plan is formed without knowing external tools exist and the loop
+            # then executes a strategy chosen before they were visible. Measured
+            # 2026-10-05 against a live Blender MCP server: five tools offered to
+            # the loop, `execute_blender_code` among them, and the run called
+            # run_command / read_file / write_file / edit_file — never one of the
+            # five, because the plan already said "write a script".
+            #
+            # Appended once, here, rather than at each planner.process call: both
+            # of those sit inside loops (the retry loop and the interactive
+            # approval loop), and `+=` there would repeat the whole summary on
+            # every re-plan. Empty when nothing is configured, so an ordinary
+            # run's planner prompt is byte-identical.
+            if _tool_summary:
+                planner_context += "\n\n" + _tool_summary
+
+            MAX_PLAN_RETRIES = 3
+            plan = None
+            raw_steps = None
+            # The previous attempt's steps, kept so a re-plan cannot silently
+            # weaken a gate it was never asked to touch. See
+            # plan_step.carry_forward_strong_gates.
+            _previous_plan_steps: list = []
+            # The complete head of a plan the output cap cut, kept so the next
+            # call only has to produce the rest (see plan_continuation_note).
+            _plan_prefix: str | None = None
+
+            for plan_attempt in range(1, MAX_PLAN_RETRIES + 1):
+                display.show_status(
+                    f"Requesting steps from planner...{f' (retry {plan_attempt})' if plan_attempt > 1 else ''}"
+                )
+                try:
+                    plan = planner.process(args.task, context=planner_context,
+                                           language=language,
+                                           plan_mode=getattr(cfg, "PLAN_MODE",
+                                                             "content"))
+                    if _plan_prefix:
+                        from .plan_step import (merge_plan_continuation,
+                                                parse_structured_plan)
+                        plan = merge_plan_continuation(_plan_prefix, plan)
+                        _plan_prefix = None
+                        log.info("[Plan] Merged the continuation onto the %d "
+                                 "step(s) kept from the cut-off plan",
+                                 len(parse_structured_plan(plan) or []))
+                except LLMError as exc:
+                    # A model that spends its whole output budget on hidden
+                    # reasoning returns nothing, every retry, deterministically
+                    # (observed: minimax-m3:cloud, 3 x 16384 tokens, 7.5
+                    # minutes, no plan).  That is a configuration problem the
+                    # user can act on — a raw traceback tells them nothing
+                    # about which model failed or what to change.
+                    _model = getattr(llm_client, "model", "?")
+                    _tries = getattr(llm_client, "max_retries", "?")
+                    log.error("Planner produced no usable plan with model %s: %s",
+                              _model, exc)
+                    if isinstance(exc, OutOfCreditError):
+                        print(f"\nPlanning stopped: {exc}")
+                        sys.exit(1)
+                    print(f"\nPlanning failed: no usable response from "
+                          f"'{_model}' after {_tries} attempts.")
+                    print(f"  Cause: {exc}")
+                    print("  If this model reasons before answering, it may be "
+                          "spending its whole output budget on hidden thinking.")
+                    print("  Try a larger max_output_tokens, or set a different "
+                          "planner model under `models:` in .agentchanti.yaml.")
+                    sys.exit(1)
+                log.info(f"Plan (attempt {plan_attempt}):\n{plan}")
+
+                # ── Planner no-op signal ──
+                # If the planner determined the task is already satisfied it
+                # emits ==DONE== instead of steps.  Honour that and exit
+                # cleanly — unless the briefing itself demands a change, in
+                # which case the DONE is provably wrong: reject it and
+                # re-plan with the contradiction quoted back (observed twice:
+                # ==DONE== whose reason DESCRIBED the required one-line fix).
+                if "==DONE==" in plan:
+                    _done_reason = ""
+                    for _line in plan.splitlines():
+                        if _line.startswith("reason:"):
+                            _done_reason = _line[len("reason:"):].strip()
+                            break
+                    from ..agents.planner import done_contradicted_by_briefing
+                    # The briefing is only copied onto memory AFTER planning
+                    # succeeds — at this point it lives on the planner.
+                    _contradiction = done_contradicted_by_briefing(
+                        getattr(planner, "_task_briefing", "")
+                        or getattr(memory, "_task_briefing", "") or "")
+                    if _contradiction and plan_attempt < MAX_PLAN_RETRIES:
+                        log.warning(
+                            "[Plan] ==DONE== rejected — the briefing requires "
+                            "a change: %s", _contradiction[:200])
+                        planner_context += (
+                            "\n\n[PLANNER CORRECTION] Your previous response "
+                            "was ==DONE==, but the change below is REQUIRED "
+                            "and has NOT been made:\n"
+                            f"{_contradiction}\n"
+                            "Emit a plan whose steps make this change. "
+                            "Do NOT output ==DONE==.")
+                        continue
+                    _done_msg = _done_reason or "Task already satisfied — no changes needed."
+                    log.info("[Plan] Planner signalled ==DONE==: %s", _done_msg)
+                    display.show_status(_done_msg)
+                    display.finish()
+                    print(f"\n  ✓ {_done_msg}\n")
+                    return
+
+                # ── 10. Parse steps + dependencies ──
+                from .plan_step import (
+                    parse_structured_plan, is_structured_plan, validate_plan,
+                    fix_nested_workspace_collision,
+                    fix_import_dependencies, project_file_reader, check_gate_quality,
+                    check_gate_consistency, repair_verify_commands,
+                    carry_forward_strong_gates,
+                    steps_as_text_list, steps_dependencies_dict,
+                    from_legacy_steps, parse_heuristic_plan, PlanStep,
+                    reclassify_manifest_steps, plan_looks_truncated,
+                    plan_salvageable, route_blind_edits,
+                    truncated_plan_prefix, plan_continuation_note,
+                    scope_suite_gates,
+                )
+                from .gate_safety import (
+                    check_gate_safety, neutralize_destructive_gates,
+                )
+                plan_steps_parsed: list[PlanStep] | None = None
+
+                _is_structured = is_structured_plan(plan)
+                log.info(f"[Plan] Structured plan detected: {_is_structured}")
+                if _is_structured:
+                    plan_steps_parsed = parse_structured_plan(plan)
+                    if plan_steps_parsed:
+                        log.info(
+                            f"[Plan] Parsed {len(plan_steps_parsed)} structured steps: "
+                            f"{[(s.id, s.step_type, s.index) for s in plan_steps_parsed]}"
+                        )
+                        # A re-plan is triggered by one unusable gate but
+                        # regenerates every step, so gates that were never in
+                        # question get rewritten too — and the planner has no
+                        # reason to preserve the strength of the ones it was
+                        # not asked about. Restore those before judging this
+                        # attempt, so a carried gate can also end the churn.
+                        if _previous_plan_steps:
+                            _kept = carry_forward_strong_gates(
+                                _previous_plan_steps, plan_steps_parsed)
+                            if _kept:
+                                log.info(
+                                    "[Plan] Carried %d strong acceptance gate(s) "
+                                    "across the re-plan: %s",
+                                    len(_kept), ", ".join(_kept))
+                        # Remember the objects, not a copy: the in-place gate
+                        # repairs further down mutate these same steps, so the
+                        # next attempt inherits the best version of this one.
+                        _previous_plan_steps = plan_steps_parsed
+                        errors = validate_plan(plan_steps_parsed)
+                        if errors:
+                            log.warning(f"[Plan] Validation warnings: {errors}")
+                        ws_fixes = fix_nested_workspace_collision(plan_steps_parsed)
+                        if ws_fixes:
+                            log.info(f"[Plan] Auto-fixed workspace collision: {ws_fixes}")
+                        dep_fixes = fix_import_dependencies(plan_steps_parsed, read_file=project_file_reader)
+                        if dep_fixes:
+                            log.info(f"[Plan] Auto-fixed import dependencies: {dep_fixes}")
+                        blind_fixes = route_blind_edits(plan_steps_parsed)
+                        if blind_fixes:
+                            log.info(f"[Plan] Blind-edit routing: {blind_fixes}")
+
+                        # ── Target reachability ──
+                        # A gate can assert seven true things about a file the
+                        # application never loads. Observed: `src/App.css` was
+                        # imported by nothing (main.jsx loads only index.css),
+                        # so repeated "restyle the header" runs wrote a full
+                        # dark palette into a file Vite never bundled — twelve
+                        # `.site-header` rules in the source, one in the built
+                        # CSS, and no visible change across many runs while
+                        # every check stayed green.
+                        #
+                        # This replans rather than merely warning. It was
+                        # advisory for exactly one run, on the grounds that
+                        # the right repair varies — and that run proved the
+                        # point the wrong way round: the warning fired
+                        # correctly, nothing consumed it, the step edited the
+                        # dead file anyway, every gate went green and the UI
+                        # was unchanged for the fourth time. An advisory
+                        # nobody acts on is indistinguishable from silence.
+                        _reach_gaps: list[tuple[str, str]] = []
+                        try:
+                            from .reachability import unreachable_stylesheet_reason
+                            for _s in plan_steps_parsed:
+                                _why = unreachable_stylesheet_reason(
+                                    _s, plan_steps_parsed, project_file_reader)
+                                if _why:
+                                    _reach_gaps.append((_s.id, _why))
+                        except Exception as _reach_exc:      # never fail a run
+                            log.debug("[Plan] reachability check skipped: %s",
+                                      _reach_exc)
+
+                        if _reach_gaps and plan_attempt < MAX_PLAN_RETRIES:
+                            log.warning(
+                                "[Plan] %d step(s) target a file the app never "
+                                "loads — replanning: %s", len(_reach_gaps),
+                                ", ".join(sid for sid, _ in _reach_gaps))
+                            display.show_status(
+                                "Plan targets an unloaded stylesheet, retrying...")
+                            planner_context += (
+                                "\n\n[PLANNER CORRECTION] These steps edit a file "
+                                "the application never loads, so their work "
+                                "cannot reach the browser — the tests, the build "
+                                "and the smoke test will all still pass:\n"
+                                + "\n".join(f"  - step {sid}: {why}"
+                                            for sid, why in _reach_gaps)
+                                + "\n\nFix the TARGET, not the verify command. "
+                                "Either retarget the stylesheet the entry point "
+                                "actually imports, or add an explicit step that "
+                                "imports this one and declare that dependency. "
+                                "Re-emit the COMPLETE plan.")
+                            continue
+                        if _reach_gaps:
+                            log.warning(
+                                "[Plan] Proceeding after %d attempt(s) with %d "
+                                "step(s) targeting an unloaded file — their "
+                                "changes will not be visible: %s",
+                                MAX_PLAN_RETRIES, len(_reach_gaps),
+                                ", ".join(sid for sid, _ in _reach_gaps))
+
+                        # ── Acceptance-gate quality ──
+                        # A CODE step whose verify: only imports the module
+                        # cannot fail on wrong behaviour, which makes the whole
+                        # monotonic-gate machinery decorative. Observed: a
+                        # Pac-Man run shipped with three of four ghosts spawned
+                        # inside wall tiles — every gate green, smoke test
+                        # green, pipeline "Finished". Send the plan back with
+                        # the specific complaint rather than accepting gates
+                        # that can only ever pass.
+                        # A gate that damages the machine is judged FIRST and
+                        # separately. The other two checks read a gate as a
+                        # measurement and ask how good it is; this one asks
+                        # what else it does. Measured: a planner gate ending
+                        # `taskkill /im python.exe /f` force-killed every
+                        # python.exe on the box — the pipeline included — and
+                        # every existing check had passed it. See gate_safety.
+                        _gate_gaps = (check_gate_safety(plan_steps_parsed)
+                                      + check_gate_quality(plan_steps_parsed)
+                                      + check_gate_consistency(plan_steps_parsed))
+
+                        # Repair the offending lines before considering a
+                        # re-plan. A re-plan regenerates the whole decomposition
+                        # to fix one command — expensive, and it churns targets
+                        # and dependencies that were never in question.
+                        if _gate_gaps:
+                            _repaired = repair_verify_commands(
+                                plan_steps_parsed, _gate_gaps,
+                                getattr(planner, "llm_client", None), args.task)
+                            if _repaired:
+                                log.info(
+                                    "[Plan] Repaired %d acceptance gate(s) "
+                                    "in place (no re-plan): %s",
+                                    len(_repaired), ", ".join(_repaired))
+                                # Re-judge rather than subtract: a replacement
+                                # can be substantive yet still assume the wrong
+                                # working directory, and that check reads the
+                                # whole plan, not one command.
+                                _gate_gaps = (
+                                    check_gate_quality(plan_steps_parsed)
+                                    + check_gate_consistency(plan_steps_parsed))
+
+                        if _gate_gaps and plan_attempt < MAX_PLAN_RETRIES:
+                            log.warning(
+                                "[Plan] %d step(s) have a verify: that cannot "
+                                "fail on wrong behaviour — replanning: %s",
+                                len(_gate_gaps),
+                                ", ".join(f"{sid} ({why})"
+                                          for sid, why in _gate_gaps))
+                            display.show_status(
+                                "Plan has import-only acceptance gates, "
+                                "retrying...")
+                            _by_id = {s.id: s for s in plan_steps_parsed}
+                            _detail = "\n".join(
+                                f"  - step {sid}: "
+                                f"`{getattr(_by_id.get(sid), 'verify_cmd', '')}`"
+                                f" — {why}"
+                                for sid, why in _gate_gaps)
+                            # Spelled out separately when a gate is unsafe
+                            # rather than merely weak: "assert a concrete
+                            # value" is not the correction for a command that
+                            # kills processes, and a planner told only that
+                            # will keep the destructive tail while making the
+                            # assertion stronger.
+                            _unsafe_ids = {sid for sid, _ in
+                                           check_gate_safety(plan_steps_parsed)}
+                            _safety_note = (
+                                "\n\nSteps " + ", ".join(sorted(_unsafe_ids)) +
+                                " are a different problem: their verify: RUNS A "
+                                "DESTRUCTIVE COMMAND. A gate is re-run after "
+                                "every later wave, so its side effects happen "
+                                "repeatedly. Never kill processes by name "
+                                "(taskkill /im, pkill, killall), delete trees "
+                                "(rm -rf, del /s, git clean), or reset the "
+                                "working tree. A gate must only observe. If you "
+                                "need to check that the app starts, assert it "
+                                "from inside a short python -c that imports and "
+                                "constructs it — do not launch a blocking "
+                                "process and kill it."
+                            ) if _unsafe_ids else ""
+                            planner_context += (
+                                "\n\n[PLANNER CORRECTION] These steps have a "
+                                "verify: command that passes as long as the "
+                                "file parses, so it can never detect wrong "
+                                "behaviour:\n" + _detail + _safety_note +
+                                "\n\nRewrite EVERY one of those verify: lines "
+                                "so it asserts a concrete value the step's "
+                                "description promises (or runs a test suite). "
+                                "Keep them single-line and runnable from the "
+                                "project root. Re-emit the COMPLETE plan.")
+                            continue
+                        if _gate_gaps:
+                            log.warning(
+                                "[Plan] Proceeding after %d attempt(s) with %d "
+                                "import-only gate(s) — these steps cannot fail "
+                                "on wrong behaviour: %s",
+                                MAX_PLAN_RETRIES, len(_gate_gaps),
+                                ", ".join(sid for sid, _ in _gate_gaps))
+
+                        # Backstop, on the accepted plan. Repair and re-plan
+                        # both get their chance above and both can fail — and
+                        # the branch immediately above deliberately proceeds
+                        # with gates that are still imperfect. That is right
+                        # for a weak gate and wrong for a destructive one:
+                        # there is no attempt count after which running
+                        # `taskkill /im python.exe /f` becomes acceptable.
+                        for _sid, _was, _why in neutralize_destructive_gates(
+                                plan_steps_parsed):
+                            log.warning(
+                                "[GateSafety] step %s: dropped the destructive "
+                                "tail of its verify: %s — was `%s`",
+                                _sid, _why, _was)
+
+                        # A step's gate measures THAT step. A bare `unittest -q`
+                        # collects the whole directory, including the seeded
+                        # contract the step may not edit — measured at 20 of a
+                        # run's 39 turns on a step whose own tests all passed.
+                        for _sid, _was, _now in scope_suite_gates(
+                                plan_steps_parsed):
+                            log.info(
+                                "[Plan] step %s: scoped its suite gate to the "
+                                "tests it writes — `%s` -> `%s`",
+                                _sid, _was, _now)
+
+                        raw_steps = steps_as_text_list(plan_steps_parsed)
+                    else:
+                        log.warning("[Plan] Structured parse returned 0 steps, falling back")
+
+                if plan_steps_parsed is None:
+                    # Heuristic fallback: handles weaker LLMs that output markdown
+                    # headers with **Key:** value metadata instead of --STEP format.
+                    heuristic_steps = parse_heuristic_plan(plan)
+                    if heuristic_steps:
+                        log.info(
+                            f"[Plan] Heuristic parser extracted {len(heuristic_steps)} "
+                            f"steps from non-standard format"
+                        )
+                        dep_fixes = fix_import_dependencies(heuristic_steps, read_file=project_file_reader)
+                        if dep_fixes:
+                            log.info(f"[Plan] Auto-fixed import dependencies: {dep_fixes}")
+                        plan_steps_parsed = heuristic_steps
+                        raw_steps = steps_as_text_list(plan_steps_parsed)
+
+                if plan_steps_parsed is None:
+                    log.info("[Plan] Using legacy step parser (no structured plan)")
+                    raw_steps = executor.parse_plan_steps(plan)
+
+                if not raw_steps:
+                    log.warning(f"Plan attempt {plan_attempt}: no steps parsed")
+                    if plan_attempt < MAX_PLAN_RETRIES:
+                        continue
+                    log.error("Could not parse any steps from the plan.")
+                    print("\n  [ERROR] Could not parse any steps. Check the log file.\n")
+                    return
+
+                # ── Truncation guard ──
+                # A plan can parse cleanly yet be a stub: the planner ran out of
+                # output tokens mid-plan (observed: a 6-step plan for a ~15-file
+                # task, cut mid-step, that ran only because downstream recovery
+                # backfilled the missing files). Detect it and re-plan for a
+                # complete plan rather than shipping the stub silently. A
+                # structured plan that DID close with ==END== is trusted even if
+                # the cap flag fired (the cap likely hit trailing whitespace).
+                _prov_truncated = getattr(
+                    getattr(planner, "llm_client", None), "_last_truncated", False)
+                _struct_truncated, _trunc_reason = plan_looks_truncated(
+                    plan, plan_steps_parsed)
+                _has_end = "==END==" in (plan or "")
+                if _struct_truncated or (_prov_truncated and not _has_end):
+                    _reason = _trunc_reason or "the planner hit its output-token limit"
+                    # Salvage: only the ==END== marker is missing, the provider's
+                    # output cap did NOT fire, and every parsed step is
+                    # structurally complete — the plan is almost certainly whole.
+                    # Re-planning here costs a full second generation and churns
+                    # paths (an observed re-plan renamed the project directory).
+                    if (not _prov_truncated and "==END==" in _reason
+                            and plan_salvageable(plan_steps_parsed)):
+                        log.warning(
+                            "[Plan] ==END== marker missing but all %d parsed "
+                            "steps are structurally complete — salvaging plan "
+                            "instead of re-planning",
+                            len(plan_steps_parsed or []))
+                    elif plan_attempt < MAX_PLAN_RETRIES:
+                        # Continue rather than start again, when there is a
+                        # complete head to continue from: a planner that ran out
+                        # of room rewrites the same opening steps and can run out
+                        # in the same place. Measured 2026-09-23 on glm-5.3:cloud
+                        # with the cap already at 32,768 — three generations in a
+                        # row hit it, ~98k received tokens discarded.
+                        _prefix = truncated_plan_prefix(plan)
+                        _kept = parse_structured_plan(_prefix) if _prefix else None
+                        if _kept and len(_kept) >= 2:
+                            log.warning(
+                                "[Plan] Plan looks truncated (%s) — keeping the "
+                                "%d complete step(s) and asking the planner to "
+                                "continue from step %s",
+                                _reason, len(_kept), _kept[-1].id)
+                            display.show_status(
+                                f"Plan was cut off — keeping {len(_kept)} step(s) "
+                                f"and requesting the rest...")
+                            _plan_prefix = _prefix
+                            planner_context += plan_continuation_note(_kept)
+                            continue
+                        log.warning(
+                            "[Plan] Plan looks truncated (%s) — re-planning for a "
+                            "complete plan", _reason)
+                        display.show_status(
+                            "Plan was cut off — requesting a complete plan...")
+                        planner_context += (
+                            "\n\n[PLANNER CORRECTION] Your previous plan was CUT "
+                            f"OFF ({_reason}) and is INCOMPLETE. Produce the "
+                            "COMPLETE plan this time: keep each step description "
+                            "terse, include a step for every file the requirements "
+                            "name, and finish with the ==END== marker.")
+                        continue
+                    else:
+                        log.error(
+                            "[Plan] Plan still truncated after %d attempts — "
+                            "proceeding with a possibly-incomplete plan (%s)",
+                            MAX_PLAN_RETRIES, _reason)
+                        display.show_status(
+                            "Warning: plan may be incomplete (planner output was "
+                            "truncated).")
+
+                # Validate plan quality — skip for structured plans, which are
+                # already validated by validate_plan() above and whose step
+                # descriptions don't populate the legacy text list reliably.
+                if plan_steps_parsed is not None:
+                    break
+                is_valid, reason = Executor.validate_plan_quality(raw_steps)
+                if is_valid:
+                    break
+
+                log.warning(f"Plan attempt {plan_attempt} rejected: {reason}")
+                if plan_attempt < MAX_PLAN_RETRIES:
+                    display.show_status(f"Plan too vague ({reason}), retrying...")
+                else:
+                    log.warning(f"Proceeding with low-quality plan after {MAX_PLAN_RETRIES} attempts")
+                    print(f"\n  [WARN] Plan quality is low ({reason}). You may want to replan or edit.\n")
+
             if plan_steps_parsed is not None:
-                break
-            is_valid, reason = Executor.validate_plan_quality(raw_steps)
-            if is_valid:
-                break
-
-            log.warning(f"Plan attempt {plan_attempt} rejected: {reason}")
-            if plan_attempt < MAX_PLAN_RETRIES:
-                display.show_status(f"Plan too vague ({reason}), retrying...")
+                steps = steps_as_text_list(plan_steps_parsed)
+                dependencies = steps_dependencies_dict(plan_steps_parsed)
             else:
-                log.warning(f"Proceeding with low-quality plan after {MAX_PLAN_RETRIES} attempts")
-                print(f"\n  [WARN] Plan quality is low ({reason}). You may want to replan or edit.\n")
+                steps, dependencies = executor.parse_step_dependencies(raw_steps)
 
-        if plan_steps_parsed is not None:
+            # ── 10b. Post-plan optimization ──
+            pre_opt_count = len(steps)
+            if plan_steps_parsed is not None:
+                # Structured path: optimize directly on PlanStep objects
+                plan_steps_parsed = optimize_structured_plan(
+                    plan_steps_parsed, knowledge_base=knowledge_base,
+                    kb_context_builder=kb_context_builder,
+                    language=language)
+                steps = steps_as_text_list(plan_steps_parsed)
+                dependencies = steps_dependencies_dict(plan_steps_parsed)
+            else:
+                # Legacy path
+                steps, dependencies = optimize_plan(
+                    steps, knowledge_base=knowledge_base,
+                    kb_context_builder=kb_context_builder,
+                    dependencies=dependencies,
+                    language=language)
+                plan_steps_parsed = from_legacy_steps(steps, dependencies)
+            if len(steps) < pre_opt_count:
+                log.info(f"[Planning] Optimized: {pre_opt_count} → {len(steps)} steps")
+
+            # Reclassify CODE steps targeting only protected dependency manifests
+            # (package.json, requirements.txt, etc.) as CMD install steps.
+            plan_steps_parsed = reclassify_manifest_steps(plan_steps_parsed)
             steps = steps_as_text_list(plan_steps_parsed)
             dependencies = steps_dependencies_dict(plan_steps_parsed)
-        else:
-            steps, dependencies = executor.parse_step_dependencies(raw_steps)
-
-        # ── 10b. Post-plan optimization ──
-        pre_opt_count = len(steps)
-        if plan_steps_parsed is not None:
-            # Structured path: optimize directly on PlanStep objects
-            plan_steps_parsed = optimize_structured_plan(
-                plan_steps_parsed, knowledge_base=knowledge_base,
-                kb_context_builder=kb_context_builder,
-                language=language)
-            steps = steps_as_text_list(plan_steps_parsed)
-            dependencies = steps_dependencies_dict(plan_steps_parsed)
-        else:
-            # Legacy path
-            steps, dependencies = optimize_plan(
-                steps, knowledge_base=knowledge_base,
-                kb_context_builder=kb_context_builder,
-                dependencies=dependencies,
-                language=language)
-            plan_steps_parsed = from_legacy_steps(steps, dependencies)
-        if len(steps) < pre_opt_count:
-            log.info(f"[Planning] Optimized: {pre_opt_count} → {len(steps)} steps")
-
-        # Reclassify CODE steps targeting only protected dependency manifests
-        # (package.json, requirements.txt, etc.) as CMD install steps.
-        plan_steps_parsed = reclassify_manifest_steps(plan_steps_parsed)
-        steps = steps_as_text_list(plan_steps_parsed)
-        dependencies = steps_dependencies_dict(plan_steps_parsed)
 
         # ── 11. Plan approval loop ──
         if args.auto:
@@ -2394,10 +2439,12 @@ def _main_impl():
             # raw task is what decides whether an existing contract was
             # written for this same task, because only the raw text is
             # stable across runs. See `_raw_task` above.
-            seed_acceptance_tests(args.task, os.getcwd(), llm_client,
-                                  language=language,
-                                  identity_task=getattr(args, "_raw_task",
-                                                        None))
+            from .checklist import start_contract
+            _raw = getattr(args, "_raw_task", None)
+            if not start_contract(args.task, os.getcwd(), llm_client,
+                                  language, _raw):
+                seed_acceptance_tests(args.task, os.getcwd(), llm_client,
+                                      language=language, identity_task=_raw)
         except Exception as _seed_exc:      # never fail a run over this
             # WARNING, not DEBUG. Losing the run's only independent check
             # is not a detail, and a silent skip is how the first live
@@ -2418,6 +2465,8 @@ def _main_impl():
                  "agent writes: %s", len(_acc_instruments),
                  ", ".join(sorted(_acc_instruments)))
     _pre_existing_tests = _snap_tests(os.getcwd())
+    from .checklist import protect_tests, record_contract
+    protect_tests(_pre_existing_tests)
     if _pre_existing_tests:
         log.info(f"[Evidence] {len(_pre_existing_tests)} pre-existing test "
                  f"file(s) recorded as independent evidence candidates")
@@ -2844,6 +2893,8 @@ def _main_impl():
         if getattr(cfg, "SEED_ACCEPTANCE_TESTS", True):
             try:
                 from .acceptance_seed import verify_contract_runs
+                record_contract(_pre_existing_tests, os.getcwd(),
+                                last=wave_idx == len(waves) - 1)
                 # Files later waves will write: a contract crashing because
                 # one of them is missing is ahead of the build, not broken.
                 _later = {i for _w in waves[wave_idx + 1:] for i in _w}
@@ -3286,7 +3337,14 @@ def _main_impl():
             len(gate_defect_steps),
             ", ".join(str(i + 1) for i, _ in gate_defect_steps))
 
-    if pipeline_success:
+    from .checklist import FALLBACK, set_aside, should_fall_back
+    _start_again = (not pipeline_success and should_fall_back()
+                    and not display.budget_check(cfg.BUDGET_LIMIT))
+    if _start_again:
+        display.pause()
+        clear_checkpoint(checkpoint_file)
+        log.info(f"Checklist build failed. {_token_line}")
+    elif pipeline_success:
         display.finish(success=True, evidence=_evidence)
         clear_checkpoint(checkpoint_file)
         from .agent_loop import loop_stats_summary as _als_fn
@@ -3376,6 +3434,11 @@ def _main_impl():
         except Exception:
             pass
     executor.cleanup()
+
+    if _start_again:
+        if set_aside(os.getcwd()):
+            return FALLBACK
+        display.finish(success=False)
 
     # A halted pipeline must not look like a success to the shell. This
     # branch logged "Pipeline failed", wrote the report, and fell through
