@@ -293,6 +293,12 @@ _TOKEN_LIMIT_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 _ACT_NOW_NUDGE_AT = 2
 _WITHHOLD_READONLY_AT = 3
 
+# A step whose declared file still does not exist after half its turns is
+# experimenting, not working. Measured 2026-12-31 on a TEST step: 16 turns
+# over two loops, twelve `python -c` experiments, no test file. Neither
+# ladder here saw it, because each command was different and succeeded.
+_WITHHOLD_AFTER_WRITE_NUDGE = 2
+
 # Re-running a command that already failed, without having changed anything
 # in between, cannot produce a different answer — but models do it anyway,
 # usually by fiddling with the working directory. Observed on a Pygame run:
@@ -1000,6 +1006,7 @@ def run_agent_loop(
     tool_counts: Counter = Counter()
     read_only_streak = 0
     repeat_cmd_streak = 0
+    write_nudged_at: int | None = None
     # Commands that have failed and whose cause nobody has touched since.
     # An edit clears it: re-running after a change is verification, not a
     # rut, and must not be penalised.
@@ -1468,6 +1475,10 @@ def run_agent_loop(
             # The act-now nudge was ignored — withhold inspection tools so
             # the only moves left are the ones that change something.
             tools_for_turn = action_definitions
+        elif (write_nudged_at is not None and not edited_files
+                and turn > write_nudged_at + _WITHHOLD_AFTER_WRITE_NUDGE - 1
+                and _missing_required(tools, required_files)):
+            tools_for_turn = editing_definitions
         elif repeat_cmd_streak >= _WITHHOLD_RUN_COMMAND_AT:
             # Stuck re-running a failing command. Take the command away and
             # the only remaining moves edit the code — which is where the
@@ -1594,6 +1605,23 @@ def run_agent_loop(
                     "Inspection tools are now disabled. Only write_file, "
                     "edit_file and run_command are available — apply the "
                     "fix or run the completing command now.")))
+
+            if (write_nudged_at is None and not edited_files
+                    and max_turns // 2 <= turn <= max_turns - 2):
+                _unwritten = _missing_required(tools, required_files)
+                if _unwritten:
+                    write_nudged_at = turn
+                    _logger.info("[AgentLoop] step %d: nothing written after "
+                                 "%d turns — asking for %s", step_idx + 1,
+                                 turn, ", ".join(_unwritten[:6]))
+                    messages.append(Message(role="user", content=(
+                        "This step has to create "
+                        f"{', '.join(_unwritten[:6])}, and nothing has been "
+                        "written yet. Write it now with write_file from what "
+                        "you already know; the step's check then runs "
+                        "automatically and you can correct it. "
+                        f"{max_turns - turn} turn(s) remain, and run_command "
+                        "is withdrawn soon if nothing is written.")))
 
             # Repeated-command intervention: same ladder, different rut.
             # A command that failed before and failed again with nothing

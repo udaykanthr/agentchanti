@@ -1381,6 +1381,21 @@ files are also named in the recovery context, recomputed per attempt. The
 bound is unchanged: this only declines the EARLY exit, so a done claim on
 a green gate still passes and the ghost reports what is missing.
 
+### A Step That Never Writes Its File (agent_loop.py, executor.py)
+
+Measured 2026-12-31, pacman-strict: a TEST step spent 16 turns over two loops
+on `python -c` experiments and never wrote a test file, so a working game
+failed the run. Neither existing ladder saw it, because each command was new
+and succeeded. When a declared file is still absent after half the turns and
+nothing was written, the loop says so, and two turns later `run_command` is
+withheld until something is written.
+
+Part of the cause was ours. cmd.exe runs the first line of a multi-line
+command and drops the rest, so `python -c "from game import Game<newline>..."`
+exited 0 with no output. Newline is now one of `_CMD_METACHARS`, a leading
+`cd X &&` becomes the working directory, and a multi-line command that still
+needs the shell is refused with the reason instead of reported as a success.
+
 ### A Turn Cut At The Output Cap Is Not A Done Claim (agent_loop.py)
 
 A plan cut off at the cap is thrown away and regenerated, so

@@ -56,6 +56,10 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **Multi-line commands work on Windows.** Only the first line ran, and it
+  was reported as a success.
+- **A step that must create a file is reminded to write it.** One spent all
+  its turns on experiments and failed a working project.
 - **A correct check for code in a subfolder is no longer rewritten into a
   broken one.** agentchanti ignored `cd site &&` when reviewing the plan's
   checks and had them rewritten to import from the wrong folder.
