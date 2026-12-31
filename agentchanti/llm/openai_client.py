@@ -9,7 +9,8 @@ import time
 import requests
 from typing import List, Optional
 
-from .base import LLMClient, NonRetryableLLMError, ToolsNotSupportedError
+from .base import (LLMClient, NonRetryableLLMError, ToolsNotSupportedError,
+                   out_of_credit_error)
 from .chat_types import ChatResponse, Message, ToolCall, ToolDef
 from .cancellation import streaming_response, check_cancelled
 from ..cli_display import token_tracker, log
@@ -776,5 +777,8 @@ class OpenAIClient(LLMClient):
                 vectors.append([])
             return vectors
         except Exception as e:
+            broke = out_of_credit_error(e)
+            if broke is not None:
+                raise broke from e      # one refusal, not one per text
             log.warning(f"[OpenAI] Batch embedding failed, falling back to sequential: {e}")
             return [self.generate_embedding(t, model=model, **kwargs) for t in texts]

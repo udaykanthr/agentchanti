@@ -1206,7 +1206,12 @@ class CLIDisplay:
                     status_text.append(f"Verified by {evidence.kind}.", style="dim green")
             else:
                 status_text.append("  ✗  ", style="bold red")
-                status_text.append("Some tasks failed — check logs for details.", style="bold white")
+                from .llm.base import out_of_credit_notice
+                _broke = out_of_credit_notice()
+                status_text.append(
+                    f"Stopped: {_broke}" if _broke else
+                    "Some tasks failed — check logs for details.",
+                    style="bold white")
             if success and evidence is not None and evidence.set_aside_note:
                 status_text.append("\n     ", style="dim")
                 status_text.append(evidence.set_aside_note, style="yellow")

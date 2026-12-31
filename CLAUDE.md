@@ -62,6 +62,16 @@ than its effect. Unset keeps the model's own default.
 
 Chat-native entry point: `chat(messages, tools=None) -> ChatResponse` (types in `llm/chat_types.py`: `Message`, `ToolDef`, `ToolCall`, `ChatResponse`). Ollama (`/api/chat`), OpenAI (`/chat/completions`) and Anthropic (Messages API) implement it natively with structured tool calling (`NATIVE_CHAT = True`); other providers fall back to flattening the conversation into a text prompt via `flatten_messages()`. Models that reject tools at runtime raise `ToolsNotSupportedError` and are downgraded to the text path for the session. Check availability with `client.supports_tools()`.
 
+### An Account That Cannot Pay Is Not A Rate Limit (llm/base.py `OutOfCreditError`)
+
+Measured 2026-12-31, on both providers in one evening: OpenAI answers an empty
+account with the same 429 as a rate limit and Anthropic with a 400, so every
+call was retried three times, recovery retried again, and the run ended with
+"Some tasks failed". `out_of_credit_error` reads the response body, the first
+refusal is not retried, and the summary names the account. The checkpoint is
+kept, so the same command continues. A batch embedding stops after one refusal
+too, but never sets the summary: search falls back to keywords.
+
 ### A Plan Formed Before The Tools Were Visible (mcp_bridge.py `planner_summary`)
 
 `chat(messages, tools=...)` is called in **exactly one place** — the agent
@@ -1114,6 +1124,13 @@ The genuine pass was then discarded anyway, because the inconclusive branch sat 
 `EMPTY_SUITE_RE` moved to `evidence.py` and `cli.py` imports it, so the monotonic-gate check and the evidence verdict cannot disagree about the same file — the resolution `references_subproject` already uses, and a test asserts they are one object.
 
 Worth noting what made the survivor set so thin: step 2's whole purpose was to add a regression test to `tests/test_pinball_game.py`, and touching it correctly forfeits it as independent evidence. For any bug-fix task whose plan must modify the existing suite, the survivor set shrinks *because* the run did its job — which leaves the seeded contract carrying the entire verdict, and it did.
+
+**The phrase may be quoted.** Measured 2026-12-31: a seeded contract that runs
+pytest itself failed on a file a later step writes, its message quoted `no
+tests ran`, and `2 failed, 140 passed` was reported as a suite nobody could
+find. Two sound TEST steps failed. `ran_some_tests` reads the runner's own
+totals and outranks the phrase, in `empty_suite_reason` and in
+`agent_tools._no_tests_collected` alike.
 
 ### A Runner That Cannot Collect It Is Not A Verdict (evidence.py `_runner_command`)
 

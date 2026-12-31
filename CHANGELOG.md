@@ -59,6 +59,10 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A plan check that crashes in its own setup no longer ends the run.** Its
   setup can be corrected, but everything it asserts must stay word for word,
   and it still has to pass. The summary says when this happened.
+- **An API account with no credit stops the run at once and says so.** It used
+  to be retried as a rate limit and end with "Some tasks failed".
+- **A test suite with failures is no longer reported as "collects no tests"**
+  because a failing test quoted those words.
 - **A Django template hidden by Django's own copy is named, with the fix.** One
   run edited its password-reset email five times with no effect.
 - **Two copies of a Django template no longer fail a working site.** The page

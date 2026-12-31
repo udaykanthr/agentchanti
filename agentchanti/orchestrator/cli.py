@@ -14,7 +14,7 @@ from ..config import Config
 from .. import mcp_bridge as _mcp_bridge
 from ..llm.ollama import OllamaClient
 from ..llm.lm_studio import LMStudioClient
-from ..llm.base import LLMError
+from ..llm.base import LLMError, OutOfCreditError
 from ..llm import build_embed_client
 from ..llm.cancellation import install_sigint_handler
 from ..agents.planner import PlannerAgent
@@ -420,7 +420,7 @@ def _ghost_final_report(plan_steps, step_results, memory, language,
 # anything" — and an answer that differs between the monotonic-gate check
 # and the evidence verdict would be a disagreement about the same file.
 # Same resolution as `references_subproject`, for the same reason.
-from .evidence import EMPTY_SUITE_RE as _EMPTY_SUITE_RE  # noqa: E402
+from .evidence import empty_suite_reason as _empty_suite_reason  # noqa: E402
 
 
 def _gate_scope(cmd: str) -> str:
@@ -522,7 +522,7 @@ def _green_suites_contradicting(regressions) -> list[tuple[str, str]]:
         if not is_suite_gate(cmd) or cmd in failed:
             continue
         out = ledger.last_output(cmd) or ""
-        if _EMPTY_SUITE_RE.search(out):
+        if _empty_suite_reason(out):
             log.warning(
                 "[Monotonic] suite gate (%s) collected no tests, so it "
                 "cannot overrule a failing gate: %s",
@@ -1669,6 +1669,9 @@ def _main_impl():
                 _tries = getattr(llm_client, "max_retries", "?")
                 log.error("Planner produced no usable plan with model %s: %s",
                           _model, exc)
+                if isinstance(exc, OutOfCreditError):
+                    print(f"\nPlanning stopped: {exc}")
+                    sys.exit(1)
                 print(f"\nPlanning failed: no usable response from "
                       f"'{_model}' after {_tries} attempts.")
                 print(f"  Cause: {exc}")
