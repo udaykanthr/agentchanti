@@ -3123,14 +3123,12 @@ def _run_diagnosis_loop(step_idx: int, step_text: str, error_info: str, *,
                         or _missing_required(_rec_tools, _rec_targets)):
                     return False
                 _red = run_gate(_rec_tools, _rec_verify)
-                return not verify_passed(_red) and any(
-                    adopt_if_it_passes(
-                        _rec_verify,
-                        rewrite_crashed_gate(
-                            _rec_verify, _red, step_text, llm_client,
-                            root=_rec_tools.project_root),
-                        _rec_tools)
-                    for _ in range(2))
+                return not verify_passed(_red) and adopt_if_it_passes(
+                    _rec_verify,
+                    rewrite_crashed_gate(
+                        _rec_verify, _red, step_text, llm_client,
+                        root=_rec_tools.project_root),
+                    _rec_tools)
 
             if _setup_was_wrong():
                 recovered, rec_info = True, (

@@ -59,6 +59,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A plan check that crashes in its own setup no longer ends the run.** Its
   setup can be corrected, but everything it asserts must stay word for word,
   and it still has to pass. The summary says when this happened.
+- **Two copies of a Django template no longer fail a working site.** The page
+  check required both to be the one Django loads.
+- **`findstr /x` checks work on files with Unix line endings.**
 - **Multi-line commands work on Windows.** Only the first line ran, and it
   was reported as a success.
 - **A step that must create a file is reminded to write it.** One spent all

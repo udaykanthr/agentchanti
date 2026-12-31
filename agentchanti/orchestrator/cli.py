@@ -2595,6 +2595,7 @@ def _main_impl():
         os.getcwd(), enabled=getattr(cfg, "WAVE_SNAPSHOTS", True))
     snapshots.start()
     snapshots.declared_files = getattr(memory, "_plan_declared_files", set())
+    memory._files_at_start = snapshots.files_at_start
 
     # Clear any lingering planning/analysis status message before execution
     # starts. Without this, "Requesting steps from planner...", "Analysing

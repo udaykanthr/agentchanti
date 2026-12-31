@@ -1355,6 +1355,12 @@ which is why its tests passed, and **nothing covered a findstr the planner
 wrote itself**. A translation is not a guard; the guard has to sit where
 the command arrives.
 
+**A line that ends in LF** (`findstr_line_ending_variant`). findstr finds the
+end of a line only at CRLF, so `/x`, `/e` and `$` never match in a file with
+Unix endings. Measured 2026-12-31: `findstr /x "Django" requirements.txt` cost
+11 turns until the model rewrote the file. The variant pipes the file through
+`find /v ""`, which adds the ending, and is believed only if it passes.
+
 ### A Red Gate Nobody Was Shown (agent_loop.py `_gate_feedback`)
 
 The early gate runs the step's `verify:` after every turn that changed
@@ -1390,7 +1396,7 @@ over every possible site, took 16 turns and ended the run.
 command reached the code.
 
 Before recovery, and again if recovery fails, the model is asked for a new
-setup, twice at most. **Only the setup may change.** `same_claims` compares
+setup. **Only the setup may change.** `same_claims` compares
 syntax trees: every assertion, every project import and every statement using
 a project name (or a value made from one) must return word for word and in
 order. A new mock, `except`, `if` or exit is refused, and the result is used
@@ -1399,6 +1405,16 @@ rewrites by gpt-5.6-terra passed, and none passed once the dashboard's login
 check was removed. An AssertionError or a missing module is a verdict, never a
 crash. The summary says how many checks were rewritten
 (`Evidence.rewritten`). Classic diagnosis does not use this.
+
+### Two Copies Of One Template (smoke_test.py `_any_created_copy`)
+
+Measured 2026-12-31: a run wrote `registration/password_reset_email.html` in
+two template folders, and the page check required every written copy to be the
+one Django loads. No edit satisfies that, and deleting a copy did not help
+because the list is fixed when the check starts, so a site passing every
+external check was reported failed. Any copy the run created now satisfies
+the name. A file that existed before the run, or a framework default, still
+counts as shadowing. Without a start-of-run file list the old rule stands.
 
 ### A Step That Never Writes Its File (agent_loop.py, executor.py)
 
