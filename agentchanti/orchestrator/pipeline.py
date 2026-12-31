@@ -4465,14 +4465,15 @@ def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
     core` passed while `manage.py test` could not import a single module,
     and the run reported success with independent evidence.
 
-    Only a real verdict about this run's work is returned. A crashed
-    runner, an empty collection, and failures confined to tests this run
-    did not write are logged and leave the scoped result standing.
+    Only a real verdict about this run's work is returned. A runner that
+    crashed or never started, an empty collection, and failures confined to
+    tests this run did not write are logged and leave the scoped result
+    standing.
     """
     from .evidence import empty_suite_reason
     from .gate_directory import (failures_are_foreign, reports_a_failure,
                                  widened_suite)
-    from .wave_snapshots import is_abnormal_exit
+    from .wave_snapshots import _is_harness_error, is_abnormal_exit
     wide = widened_suite(declared, base_cmd, cwd)
     if wide is None:
         return None
@@ -4491,6 +4492,10 @@ def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
         why = f"it collected no tests ({empty})"
     elif is_abnormal_exit(getattr(executor, "last_exit_code", None)):
         why = "the runner crashed twice"
+    elif (_is_harness_error(out) and not reports_a_failure(out)
+            and "Traceback" not in out):
+        # We built this command, so its failing to start is our defect.
+        why = "the command could not start"
     elif failures_are_foreign(out, test_files, wide.cwd or "."):
         why = "every failure is in a test file this run did not write"
     else:
