@@ -194,6 +194,13 @@ class PythonBackend(LanguageBackend):
 _JS_IDENT_RE = re.compile(r'^[A-Za-z_$][\w$]*$')
 
 
+_OWN_RUNNER_NOTE = (
+    "The project runs its tests with its own `npm test` script. Import the "
+    "same test library as its existing tests (`node:test` and `node:assert` "
+    "when the script runs `node --test`). Do not add Jest or Vitest."
+)
+
+
 class JavaScriptBackend(LanguageBackend):
     language = "javascript"
     display_name = "JavaScript"
@@ -236,6 +243,15 @@ class JavaScriptBackend(LanguageBackend):
                 "setup_cmd": "npm install --save-dev mocha",
                 "config_note": "Mocha test runner. Use assert or chai for assertions.",
             }
+        if test_runner == "npm":
+            return {
+                "command": "npm test",
+                "dir": "test",
+                "ext": ".js",
+                "prefix": "",
+                "suffix": ".test",
+                "config_note": _OWN_RUNNER_NOTE,
+            }
         return {
             "command": "npx jest --forceExit --watchAll=false",
             "dir": "__tests__",
@@ -258,6 +274,8 @@ class JavaScriptBackend(LanguageBackend):
         )
 
     def get_test_rules(self, test_runner=None, env_info=None) -> str:
+        if test_runner == "npm":
+            return "- " + _OWN_RUNNER_NOTE + "\n"
         if test_runner == "vitest":
             return (
                 "- Import test utilities: "
@@ -379,7 +397,7 @@ class TypeScriptBackend(JavaScriptBackend):
         fw = super().get_test_framework(test_runner)
         fw["ext"] = ".ts"
         # Only add ts-jest setup for plain Jest — vitest, ng, mocha handle TS natively
-        if test_runner not in ("vitest", "ng", "mocha"):
+        if test_runner not in ("vitest", "ng", "mocha", "npm"):
             fw["setup_cmd"] = "npm install --save-dev jest ts-jest @types/jest"
             fw["config_note"] = (
                 "TypeScript projects need ts-jest configured. "

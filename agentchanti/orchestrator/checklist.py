@@ -284,6 +284,15 @@ def propose(task: str, llm_client, *, new_project: bool,
 
 # ── The independent test, written while the build runs ───────────────────
 
+# Sampled 2027-01-01 against three finished games: 3 of 12 tests written
+# without this set a scenario up wrongly and failed correct code, 0 of 12 with
+# it, at a similar number of assertions.
+_SCENARIOS = """
+
+HOW TO WRITE THE SCENARIOS
+The specification is exact, so a wrong expected value in your test fails correct code. Prefer short scenarios: reach a state in as few steps as possible, and compare with values read from the object just before the step instead of positions you worked out yourself. Before answering, trace every scenario step by step against the specification, including which cells or items are occupied after each step, and drop a scenario you cannot trace with certainty. Never search or replay a whole session to reach a rare state."""
+
+
 def start_contract(task: str, root: str, llm_client, language: str,
                    identity_task: "str | None") -> bool:
     """Write the acceptance test in the background. Python only.
@@ -305,6 +314,7 @@ def start_contract(task: str, root: str, llm_client, language: str,
     if not seed._should_seed(identity_task or task, root, path):
         return True                      # what is there already stands
     _run.contract_dir = tempfile.mkdtemp(prefix="agentchanti-contract-")
+    task += _SCENARIOS
     client = copy.copy(llm_client)       # it keeps per-call state
 
     def write() -> None:
@@ -365,6 +375,10 @@ def protect_tests(paths) -> None:
 
 
 # ── Building ─────────────────────────────────────────────────────────────
+
+def protected_tests() -> set:
+    return set(_run.protected) if _run else set()
+
 
 def _opening(plan_step, step_text: str, task: str, tools) -> list:
     """The conversation to build in.

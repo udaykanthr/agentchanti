@@ -340,3 +340,20 @@ def test_main_runs_again_once_with_the_planner(monkeypatch):
     with pytest.raises(SystemExit) as done:
         cli.main()
     assert done.value.code == 0 and results == []
+
+
+def test_later_repairs_cannot_edit_the_users_tests_either(tmp_path):
+    from agentchanti.orchestrator.agent_loop import build_step_tools
+    from agentchanti.orchestrator.memory import FileMemory
+    from agentchanti.executor import Executor
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_a.py").write_text("x = 1\n")
+    edit = ToolCall(id="1", name="edit_file", arguments={
+        "path": "tests/test_a.py", "old_text": "x = 1", "new_text": "x = 2"})
+    checklist._run = checklist._Run()
+    checklist.protect_tests(["tests/test_a.py"])
+    tools = build_step_tools(Executor(), FileMemory(),
+                             project_root=str(tmp_path))
+    assert "ERROR" in tools.execute(edit)
+    checklist.reset()                    # today's planner decides for itself
+    assert checklist.protected_tests() == set()

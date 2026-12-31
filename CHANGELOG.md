@@ -8,6 +8,18 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Changed
 
+- **New projects and features are built from an agreed feature list.**
+  agentchanti first writes a short checklist of what you asked for plus what
+  a polished version needs (for a game: a start screen, settings, sound,
+  rising difficulty, saved scores), then builds all of it in one
+  conversation and goes back through the list to confirm each item can be
+  reached. Large projects are built in stages. In an existing project,
+  extras stay inside the feature you asked for and your existing tests are
+  read-only. Say "simple", "minimal" or "only" for just the basics. Fixes,
+  refactors and small edits are planned step by step as before, and so is
+  any build that cannot pass its checks: its files are moved to
+  `~/.agentchanti/projects/<name>-<id>/set-aside/` and the task starts
+  again.
 - **The undo is kept outside the project.** Snapshots for `agentchanti
   --restore` now live in `~/.agentchanti/projects/<name>-<id>/` instead of
   `.agentchanti/snapshots/`, so a command that empties the project folder
@@ -20,6 +32,11 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **Plain websites, canvas games and Node servers can pass the built-in
+  JavaScript check.** It required a build script or an `index.js`, so a
+  correct site made of HTML, CSS and a script always failed the run.
+- **A command that only mentions "shutdown" is no longer refused.** The
+  safety check matched the word inside a printed message.
 - **A Django site's forgot-password form is now submitted, not just
   opened.** A site could pass every check and crash for any registered user
   who asked for a reset, because the page the email links to was never

@@ -444,7 +444,13 @@ def _read_js_project_env(cwd: str | None = None) -> dict:
             env["test_runner"] = "mocha"
         elif "jest" in _ts:
             env["test_runner"] = "jest"
-        # else: fall through to config/dependency heuristics below
+        elif ("no test specified" not in _ts and "react-scripts" not in _ts
+              and "react-app-rewired" not in _ts):
+            # Any other script is run as written. Measured 2027-01-01: a Vite
+            # app tested with `node --test` was taken for Vitest, which finds
+            # no tests in such files, and the run rewrote the user's passing
+            # suite to suit it.
+            env["test_runner"] = "npm"
 
     if env["test_runner"] == "jest":
         # Config / dependency heuristics (fallback when scripts.test is absent
@@ -6354,7 +6360,7 @@ def _handle_test_step_impl(step_text: str, tester: TesterAgent, coder: CoderAgen
                         f"{actual_tool}: {out[:200]}")
 
     # Auto-setup for Jest-based JS/TS projects (skip when Vitest is the runner)
-    if js_env and test_runner != "vitest":
+    if js_env and test_runner not in ("vitest", "npm"):
         # Auto-setup for ESM projects: install @jest/globals if needed
         if js_env.get("is_esm") and not js_env.get("has_jest_globals"):
             display.step_info(step_idx, "ESM project detected, installing @jest/globals...")
@@ -6606,7 +6612,8 @@ def _handle_test_step_impl(step_text: str, tester: TesterAgent, coder: CoderAgen
         # Add JS/TS environment info to context
         if js_env:
             env_note = f"\nProject environment: {js_env}"
-            if js_env.get('is_esm') and test_runner != "vitest":
+            if (js_env.get('is_esm')
+                    and test_runner not in ("vitest", "npm")):
                 env_note += (
                     "\nCRITICAL: This is an ES Module project. "
                     "Tests MUST import from '@jest/globals'.\n"
