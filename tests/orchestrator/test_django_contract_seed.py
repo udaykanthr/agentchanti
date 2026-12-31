@@ -74,6 +74,11 @@ def test_setup_is_added_once_and_only_where_needed():
     compile(future, "x", "exec")
 
 
+def test_a_contract_with_its_own_full_setup_is_left_alone():
+    own = DJANGO + "\n\ndef setUpModule():\n    pass\n"
+    assert seed._with_django_setup(own) == own
+
+
 def test_the_setup_trips_none_of_the_contract_screens():
     src = seed._with_django_setup(DJANGO)
     for screen in (seed.mocking_reason, seed.interactive_reason,
@@ -122,7 +127,17 @@ def test_before_the_project_exists_it_defers(tmp_path):
     assert code and seed._not_ready_reason(out)
 
 
-def test_it_runs_against_a_real_project_in_a_subfolder(tmp_path):
+# Half the setup, as a model wrote it 2026-12-30: no path to the project one
+# folder down, and no test database.
+HALF_SETUP = """import os
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "site_x.settings")
+import django
+django.setup()
+""" + DJANGO
+
+
+@pytest.mark.parametrize("source", [DJANGO, HALF_SETUP])
+def test_it_runs_against_a_real_project_in_a_subfolder(tmp_path, source):
     pytest.importorskip("django")
     subprocess.run([sys.executable, "-m", "django", "startproject", "site1"],
                    cwd=tmp_path, check=True)
@@ -131,7 +146,7 @@ def test_it_runs_against_a_real_project_in_a_subfolder(tmp_path):
                     "from django.urls import path\n"
                     "urlpatterns = [path('', lambda r: HttpResponse('hi'))]\n")
     contract = tmp_path / seed.SEED_BASENAME
-    contract.write_text(seed._with_django_setup(DJANGO))
+    contract.write_text(seed._with_django_setup(source))
     code, out = _unittest(tmp_path)
     assert code == 0 and "Ran 2 tests" in out, out
     assert not (tmp_path / "site1" / "db.sqlite3").exists()

@@ -65,6 +65,28 @@ def test_a_still_crashing_repair_is_told_what_it_broke(project):
     assert "palette" in second, "the new error itself was not carried"
 
 
+def test_a_rejected_repair_leaves_the_original_as_the_evidence(project):
+    """Measured 2026-12-30: the next restore check wrote the REJECTED repair
+    over the original, and a site that passed 8/8 was reported failed."""
+    from agentchanti.orchestrator.acceptance_seed import (
+        restore_seeded_contract)
+    from agentchanti.orchestrator.evidence import _digest
+    _write_contract(project, CRASHING)
+    path = str(project / SEED_BASENAME)
+    before = _digest(path)
+    crashing = textwrap.dedent(STILL_CRASHING).strip()
+    assert verify_contract_runs(
+        RealExecutor(project), str(project),
+        ScriptedClient(crashing, crashing), "a snake game") is None
+    assert _digest(path) == before
+    assert restore_seeded_contract(str(project)) is None
+    # A real edit afterwards still ends with the original on disk.
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("# edited\n")
+    assert restore_seeded_contract(str(project))
+    assert _digest(path) == before
+
+
 def test_a_mocking_repair_is_told_it_mocked(project):
     mocked = textwrap.dedent(REPAIRED).strip().replace(
         "import unittest",

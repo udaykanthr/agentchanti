@@ -33,7 +33,7 @@ class RestoreTestCase(unittest.TestCase):
                          "\nimport unittest\nimport snake_game.app\n")
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write(self.original)
-        seed._remember_seed_bytes(self.path, self.original)
+        seed._remember_seed_bytes(self.path)
 
     def tearDown(self):
         seed.reset_contract_repairs()
@@ -56,6 +56,19 @@ class TestRestore(RestoreTestCase):
 
         self.assertEqual(restored, seed.SEED_BASENAME)
         self.assertEqual(self._read(), self.original)
+
+    def test_line_endings_come_back_too(self):
+        """Evidence hashes bytes, so a newline rewrite forfeits it."""
+        with open(self.path, "wb") as fh:
+            fh.write(self.original.replace("\n", "\r\n").encode())
+        seed._remember_seed_bytes(self.path)
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write("# edited\n")
+        seed.restore_seeded_contract(self.root)
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
     def test_a_deleted_contract_comes_back(self):
         os.remove(self.path)

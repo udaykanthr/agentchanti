@@ -880,6 +880,21 @@ passed and the ninth hit `NoReverseMatch: 'password_reset_confirm'`, a
 reset email linking to a route nobody wrote, so the page returned a 500
 for any registered address. Every gate and external probe had passed.
 
+**Half a setup is not a setup.** `_with_django_setup` skipped any contract
+that called `django.setup()` itself. Measured 2026-12-30: one did that with no
+path to the project one folder down and no test database, so it never
+imported and a working site had no independent evidence. Only a contract that
+also builds its test environment is left alone now.
+
+**The restore has to know which bytes are the contract.** Measured
+2026-12-30, two django-webapp runs: a repair crashed, the original was
+written back, but `_SEED_BYTES` kept the repair, so the next
+`restore_seeded_contract` read the original as tampering and wrote the
+rejected repair over it. The digest no longer matched, the evidence was
+forfeited, and a site the original contract passes 8/8 exited 1.
+`_remember_seed_bytes` now reads the file back as bytes, after the original is
+restored too; a text-mode round trip also changed line endings on Windows.
+
 ### A Contract The Run Wrote Cannot Fail The Run (evidence.py `seeded_contract_was_the_only_witness`)
 
 The detectors above close one contract mistake each, and the next run found another. Measured 2026-09-13..15 on one prompt: four consecutive runs exited 1 over working games, each on a different mistake — README wording, `parents[1]` from the project root, a Win32 window lookup that could never match a venv child process, and the exact text `>=2.5`/`<3.0` in requirements.txt (the plan wrote `pygame~=2.6`, which satisfies it). Every one was verified by hand: the code was right. The failing mechanism was unchanged since 0.7.0; what made it fire was that `require_independent_evidence` turns "nothing independent verified this" into exit 1, and a seeded contract that did not pass was the only candidate — the model grading the model, which the demotion rule already refuses to let convict the code.

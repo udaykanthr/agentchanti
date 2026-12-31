@@ -53,6 +53,14 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   back. This needs proof: the whole suite must fail with the file and pass
   without it, the check must need it, and no test may have changed. The run
   can still succeed, and its summary names every check set aside.
+- **A rejected contract repair no longer costs the run its evidence.** The
+  original contract was put back, then overwritten with the rejected repair
+  by the next integrity check, and a working project could be reported as
+  failed. On Windows, restoring an edited contract also changed its line
+  endings, with the same result. Both now restore the exact original.
+- **A generated Django contract with half its setup now runs.** One that
+  called `django.setup()` itself was assumed to be complete, could not find
+  the project one folder down, and judged nothing.
 - **More test commands are recognised as test suites:** `manage.py test`,
   Maven, Gradle, `make test`, `dotnet test`, `swift test`, `node --test`
   and `ctest`.
