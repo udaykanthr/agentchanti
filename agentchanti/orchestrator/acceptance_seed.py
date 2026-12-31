@@ -1122,10 +1122,16 @@ def _agentchanti_django_setup():
     if module is None:
         raise ModuleNotFoundError("No module named by "
                                   "DJANGO_SETTINGS_MODULE in manage.py")
-    sys.path.insert(0, str(found[0].parent))
+    site = found[0].parent
+    # The site never sees this folder on its path, so a same-named package
+    # here must not stand in for one of its apps while they are imported.
+    path = list(sys.path)
+    sys.path[:] = [str(site)] + [
+        p for p in path if site == here or Path(p or ".").resolve() != here]
     os.environ["DJANGO_SETTINGS_MODULE"] = module.group(1)
     import django
     django.setup()
+    sys.path[:] = [str(site)] + path
 
 
 _agentchanti_django_setup()

@@ -56,6 +56,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **A command that creates a folder in the wrong place is corrected.** When
+  the plan says where the folder belongs, it is moved there, instead of
+  leaving a copy that later steps and tests can mistake for the real one.
 - **A passing check on some tests no longer stands for all of them.** After
   the plan's own test command passes, the project's whole suite runs too,
   from the project's own folder.

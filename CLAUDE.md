@@ -2170,6 +2170,16 @@ run created and no step declared, and when a gate passes, the file is removed
 only if the gate then fails for its folder and the corrected gate passes.
 Anything else puts it back.
 
+**A command's output lands where the plan put it** (`misplaced_output.py`).
+Measured 2026-12-31: `produces: site/pages/views.py`, and `python
+site/manage.py startapp pages` run from the root made `pages/` there. Later
+steps wrote a second copy without an `__init__.py`, the leftover won every
+import from the root, and the seeded contract judged it over a working site.
+A folder the command created is moved to the declared place when that place
+is free, it holds everything declared there, and no step wants it where it
+is. Never a venv or `node_modules`. The contract also imports the site's apps
+with the root off the path, as `manage.py` does.
+
 **A scoped pass is not the suite passing** (`widened_suite`,
 `pipeline._failing_unscoped_suite`). `manage.py test core` was green while
 `manage.py test` was not. When BulkTest's plan-declared gate is the

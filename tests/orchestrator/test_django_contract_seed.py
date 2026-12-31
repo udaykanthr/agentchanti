@@ -159,6 +159,26 @@ def test_the_projects_own_command_can_collect_it(tmp_path):
     assert not (tmp_path / "site1" / "db.sqlite3").exists()
 
 
+def test_a_leftover_copy_at_the_root_is_not_judged(tmp_path):
+    # Measured 2026-12-31. The real app has no __init__.py, so an ordinary
+    # package of the same name at the root wins the import.
+    _site(tmp_path)
+    settings = tmp_path / "site1" / "site1" / "settings.py"
+    settings.write_text(settings.read_text() + "\nINSTALLED_APPS += ['pages']\n")
+    (tmp_path / "site1" / "site1" / "urls.py").write_text(
+        "from django.urls import path\nfrom pages import views\n"
+        "urlpatterns = [path('', views.home)]\n")
+    for where, body in (("site1/pages", "HttpResponse('hi')"),
+                        ("pages", "1 / 0")):
+        (tmp_path / where).mkdir()
+        (tmp_path / where / "views.py").write_text(
+            "from django.http import HttpResponse\n"
+            f"def home(request): return {body}\n")
+    (tmp_path / "pages" / "__init__.py").write_text("")
+    code, out = _unittest(tmp_path)
+    assert code == 0 and "Ran 2 tests" in out, out
+
+
 def test_a_contract_with_its_own_setup_does_not_fail_the_sites_suite(
         tmp_path, monkeypatch):
     # The one shape the block above cannot fix: the model wrote the setup.

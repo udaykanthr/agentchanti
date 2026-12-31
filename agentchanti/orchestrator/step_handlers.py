@@ -2434,6 +2434,7 @@ def _handle_cmd_step(step_text: str, executor: Executor,
     ))
     _cmd_timeout = 300 if _is_scaffold else 120
 
+    _root_before = set(os.listdir("."))
     success, output = executor.run_command(
         cmd, background=is_background, cwd=subproject_cwd,
         timeout=_cmd_timeout)
@@ -2542,6 +2543,14 @@ def _handle_cmd_step(step_text: str, executor: Executor,
                         log.info(f"[Scaffold] Marked '{_marker}' as freshly "
                                  f"scaffolded — hazard check skipped on first write")
                 break
+
+    if (success and plan_step is not None and not is_background
+            and subproject_cwd is None):
+        from .misplaced_output import relocate_misplaced_output
+        _declared = getattr(memory, "_plan_declared_files", None)
+        relocate_misplaced_output(
+            _concrete_produces(plan_step), _root_before,
+            _declared if isinstance(_declared, set) else ())
 
     # ── Silent no-op guard ──
     # A command that reduces to cd/mkdir/parens cannot have created the
