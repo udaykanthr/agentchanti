@@ -46,7 +46,7 @@ SYSTEM = """You are a coding agent. You agree a feature checklist, then build ev
 - Write several files in one turn when you can. Do not re-read files you just wrote.
 - Work in the project folder itself, not in a new folder inside it.
 - Any command you run must end by itself. Start a window or a server only in a headless mode or with a time limit.
-- In a new project, include a short README, a dependency file if one is needed, and a focused test suite for the core logic.
+- In a new project, include a short README, a dependency file if one is needed, and a focused test suite for the core logic. The plain test command, run in the project folder with no path, must find those tests too (`python -m unittest` needs a tests/__init__.py).
 - In an existing project, follow its structure and style. Do not edit its existing tests; add new ones beside them.
 - Run the tests and start the app before finishing. Fix what fails. Delete any scratch files you made for checking.
 - An outside address written from memory may be wrong. Request each image, script or font you link to once, and replace any that does not answer 200.
@@ -60,7 +60,7 @@ LANGUAGE: the programming language, in one word.
 FEATURES: numbered items, one line each, saying what the user sees or does. First everything the request asks for, keeping its exact numbers and names. {extras}
 INTERFACE: the entry file, and for the core logic (usable without a display or a server) the file, class or function, arguments, methods and attributes with exact names, types and behaviour, precise enough for someone else to write tests from.
 STAGES: one line per stage, as "1: items 1-6". Use a single stage unless there are more than 12 items or several separate parts such as a server and a web page. Each stage must work and be testable by itself.
-CHECK: one shell command, run from the project folder, that builds the project if it has a build and runs every one of its own tests, including those later stages add: name their folder or a pattern such as tests/*.test.js, not single files. It must exit 0 only when they pass. Dependencies are already installed when it runs."""
+CHECK: one shell command, run from the project folder, that builds the project if it has a build and runs every one of its own tests, including those later stages add: name their folder or a pattern such as tests/*.test.js, not single files. It must exit 0 only when they pass. If the request names a test command, use exactly that one. Dependencies are already installed when it runs."""
 
 _EXTRAS_NEW = (
     "Then what makes this kind of product feel polished, at least one item "

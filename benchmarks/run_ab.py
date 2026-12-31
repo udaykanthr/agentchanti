@@ -254,7 +254,11 @@ def _build_ca_bundle() -> str | None:
                         parts.append(ssl.DER_cert_to_PEM_cert(cert))
         out = REPO_ROOT / "benchmarks" / "results" / "ca_bundle.pem"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("\n".join(parts), encoding="utf-8")
+        text = "\n".join(parts)
+        # Runs started together share this file. Rewriting it while another
+        # one reads it gives that run a broken certificate.
+        if not out.is_file() or out.read_text(encoding="utf-8") != text:
+            out.write_text(text, encoding="utf-8")
         return str(out)
     except Exception as exc:  # pragma: no cover - environment dependent
         print(f"  (CA bundle build failed: {exc} — falling back to "

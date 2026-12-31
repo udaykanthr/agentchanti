@@ -357,3 +357,22 @@ def test_later_repairs_cannot_edit_the_users_tests_either(tmp_path):
     assert "ERROR" in tools.execute(edit)
     checklist.reset()                    # today's planner decides for itself
     assert checklist.protected_tests() == set()
+
+
+def test_an_empty_account_stops_the_run_with_the_plain_message(project):
+    """It reached the user as a traceback, from a call made before planning."""
+    import inspect
+
+    from agentchanti.llm.base import OutOfCreditError
+    from agentchanti.orchestrator import cli
+
+    class Broke:
+        def chat(self, *a, **k):
+            raise OutOfCreditError("no credit")
+        generate_response = chat
+    with pytest.raises(OutOfCreditError):
+        checklist.propose("a game", Broke(), new_project=True, language=None)
+    source = inspect.getsource(cli._main_impl)
+    after = source[source.index("_checklist.propose("):]
+    assert after.index("except OutOfCreditError") < after.index(
+        "if _built_from is not None")

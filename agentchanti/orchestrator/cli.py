@@ -1535,16 +1535,21 @@ def _main_impl():
         if _checklist.eligible(args.task, _new_project, cfg, llm_client):
             display.show_status("Agreeing the feature list...")
             from .agent_loop import build_step_tools as _build_tools
-            _built_from = _checklist.propose(
-                args.task, llm_client, new_project=_new_project,
-                # Without a named language it is only the default guess.
-                language=(language if not _new_project or args.language
-                          or detect_language_from_task(args.task) else None),
-                project_context=project_context,
-                external_tools=_tool_summary,
-                tools=_build_tools(executor, FileMemory(),
-                                   kb_context_builder=kb_context_builder),
-                snapshot=_pre_run_snapshot)
+            try:
+                _built_from = _checklist.propose(
+                    args.task, llm_client, new_project=_new_project,
+                    # Without a named language it is only the default guess.
+                    language=(language if not _new_project or args.language
+                              or detect_language_from_task(args.task)
+                              else None),
+                    project_context=project_context,
+                    external_tools=_tool_summary,
+                    tools=_build_tools(executor, FileMemory(),
+                                       kb_context_builder=kb_context_builder),
+                    snapshot=_pre_run_snapshot)
+            except OutOfCreditError as exc:
+                print(f"\nPlanning stopped: {exc}")
+                sys.exit(1)
         if _built_from is not None:
             from ..language import task_requests_tests
             from .plan_step import (
