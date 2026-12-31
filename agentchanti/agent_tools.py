@@ -377,7 +377,7 @@ _INLINE_SCRIPT_PAYLOAD_RE = re.compile(
     re.IGNORECASE)
 
 
-_INSTALL_RE = re.compile(
+_JS_INSTALL_RE = re.compile(
     r"\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b[^&|;\n]*",
     re.IGNORECASE)
 
@@ -407,7 +407,7 @@ def dev_server_reason(command: str) -> str | None:
     """
     # Installing a server is not starting one: `npm install -D vite` ends with
     # the word that starts it.
-    if not command or not _DEV_SERVER_RE.search(_INSTALL_RE.sub(
+    if not command or not _DEV_SERVER_RE.search(_JS_INSTALL_RE.sub(
             "", _blank_inline_scripts(command))):
         return None
     return (
