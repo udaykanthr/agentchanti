@@ -606,6 +606,78 @@ def _django_template_checks(memory_files: dict[str, str],
     return checks
 
 
+def _verify_django_forms(memory, executor, coder, display,
+                         task: str, language: str | None, cfg,
+                         django_dir: str, settings_module: str,
+                         tmp_dir: str, pages_cmd: str) -> tuple[bool, str]:
+    """Submit the forgot-password form; repair the site if it crashes.
+
+    *pages_cmd* is the page check that has just passed. A repair must keep
+    it passing too. See `django_forms` for what counts as a crash.
+    """
+    from .agent_loop import (
+        agent_loop_enabled, build_step_tools, run_recovery_loop,
+        truncate_middle,
+    )
+    from .django_forms import DONE_MARKER, FORMS_PROBE
+
+    script = os.path.join(tmp_dir, "django_forms_probe.py")
+    try:
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FORMS_PROBE)
+        probe_cmd = f'python "{script}" {settings_module}'
+        in_root = django_dir == "."
+        ok, out = executor.run_command(
+            probe_cmd, timeout=180, cwd=None if in_root else django_dir)
+        out = out or ""
+        if DONE_MARKER not in out:
+            _logger.info("[SmokeTest] Django form check did not complete - "
+                         "skipping (non-blocking): %s", out[-300:])
+            return True, ""
+        if ok:
+            _logger.info("[SmokeTest] Django form check: %s",
+                         truncate_middle(out, 300))
+            return True, ""
+        _logger.warning("[SmokeTest] Django form check FAILED:\n%s",
+                        truncate_middle(out, 1500))
+        llm_client = getattr(coder, "llm_client", None)
+        if not agent_loop_enabled(cfg, llm_client):
+            return False, ("Django form check failed: "
+                           f"{truncate_middle(out, 800)}")
+        try:
+            recovered, info = run_recovery_loop(
+                llm_client, build_step_tools(executor, memory),
+                step_text=("The site's forgot-password form crashes when a "
+                           "registered user submits it. Fix the site so the "
+                           "whole flow works, including any page the reset "
+                           "email links to. Do not hide the error or remove "
+                           "the form."),
+                task=task,
+                error_info=f"Django form check failed:\n{out}",
+                display=_status_only(display, "Django form check"),
+                step_idx=0, language=language,
+                max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
+                verify_cmd=(probe_cmd if in_root
+                            else f"cd {django_dir} && {probe_cmd}"),
+                also_verify=[pages_cmd],
+                escalation_client=getattr(coder, "escalation_client", None))
+        except Exception as exc:
+            _logger.warning("[SmokeTest] Django form repair errored "
+                            "(non-fatal): %s", exc)
+            return False, ("Django form check failed: "
+                           f"{truncate_middle(out, 800)}")
+        if recovered:
+            _logger.info("[SmokeTest] Django form check recovered: %s",
+                         info[:200])
+            return True, ""
+        return False, f"Django form check failing: {truncate_middle(info, 600)}"
+    finally:
+        try:
+            os.unlink(script)
+        except OSError:
+            pass
+
+
 def _run_django_verification(memory, executor, coder, display,
                              task: str, language: str | None,
                              cfg, django_dir: str) -> tuple[bool, str]:
@@ -655,6 +727,12 @@ def _run_django_verification(memory, executor, coder, display,
                      f'"{checks_file}" / "{acceptance_file}"')
         verify_cmd = (probe_cmd if django_dir == "."
                       else f"cd {django_dir} && {probe_cmd}")
+
+        def _then_forms() -> tuple[bool, str]:
+            return _verify_django_forms(
+                memory, executor, coder, display, task, language, cfg,
+                django_dir, settings_module, tmp_dir, verify_cmd)
+
         _logger.info("[SmokeTest] Django verification: %d template check(s) "
                      "+ page render + %d acceptance check(s) (cwd=%s)",
                      len(checks), len(acceptance), django_dir)
@@ -670,7 +748,7 @@ def _run_django_verification(memory, executor, coder, display,
             return True, ""
         if ok:
             _logger.info("[SmokeTest] Django verification passed")
-            return True, ""
+            return _then_forms()
 
         from .agent_loop import (
             agent_loop_enabled, build_step_tools, run_recovery_loop,
@@ -709,7 +787,7 @@ def _run_django_verification(memory, executor, coder, display,
             if recovered:
                 _logger.info("[SmokeTest] Django verification recovered: %s",
                              info[:200])
-                return True, ""
+                return _then_forms()
             return False, ("Django verification failing: "
                            f"{truncate_middle(info, 600)}")
         return False, ("Django verification failed: "

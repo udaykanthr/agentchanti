@@ -2209,6 +2209,34 @@ test or test config changed. One attempt, no escalation. Only the wave loop
 passes it: later stages have their own repair paths. `api.py` has no
 rollback, so this is CLI-only.
 
+### A Form That Opens Is Not A Form That Works (orchestrator/django_forms.py)
+
+The Django page check opens every page and submitted nothing. Measured
+2026-12-30, django-webapp: a run claimed success over a site that crashed
+for any REGISTERED address, because the reset email links to a
+`password_reset_confirm` route nobody wrote. An unknown address sends no
+email, so opening the page, or submitting a made-up user, looks fine.
+
+**Telling the seeded contract to submit forms was measured and not kept.**
+Over 40 generated contracts it caught this crash in 13 of 20 against 9 of 20
+without the rule, and 2 of those with it failed every working site. A seeded
+contract cannot trigger a repair either.
+
+`_verify_django_forms` runs after the pages pass. It reads the real form,
+submits a registered user, and opens the emailed link. Only a crash or a 5xx
+is a finding: a rejection, no email, no such form, a failed connection, or a
+check that could not run is not. A crash goes to `run_recovery_loop`, with
+the page check in `also_verify` so the repair cannot trade one for the
+other. It uses Django's test database, and only when every database is
+SQLite with no named test database, since `setup_databases` elsewhere can
+drop an existing `test_*` database. Only reset-like forms are submitted; an
+arbitrary form could trigger something real. Replayed on 18 archived sites,
+it agrees with the benchmark's own probe on all 15 that have the form.
+
+This is Django-specific by necessity: creating a user and finding routes
+needs the framework. The Django tests skip where Django is not installed,
+which includes CI.
+
 ### Key Subsystems
 
 - **Config** (`config.py`): Priority resolution: CLI args > env vars > `.agentchanti.yaml` > defaults

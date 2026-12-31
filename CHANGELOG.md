@@ -20,6 +20,12 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **A Django site's forgot-password form is now submitted, not just
+  opened.** A site could pass every check and crash for any registered user
+  who asked for a reset, because the page the email links to was never
+  created. After the page check, agentchanti submits the form as a
+  registered user, in a temporary test database with no email sent, and
+  repairs the site if it crashes. It runs only when the site uses SQLite.
 - **A step that breaks an earlier step's check gets one more try.** The
   run used to undo the step and stop, and the model was never shown what it
   had broken. It is now shown the failing check and must pass that and the

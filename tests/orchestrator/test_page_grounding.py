@@ -175,6 +175,8 @@ class TestDjangoVerificationPlumbing:
         captured = {}
 
         def fake_run(cmd, **kwargs):
+            if "django_forms_probe" in cmd:
+                return True, "DJANGO_FORMS_DONE"
             # The acceptance file is the 4th quoted argument of the probe
             # command; read it before the finally-block deletes it.
             parts = cmd.split('"')
