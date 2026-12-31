@@ -2192,8 +2192,8 @@ and nobody mounted, is noted rather than repaired.
 ### The Step That Broke A Gate Was Never Told (orchestrator/gate_retry.py)
 
 A step sees only its own `verify:`. Measured 2026-12-30, django-webapp: step
-6.1 had to redirect to `/dashboard/`, the model changed `LOGIN_REDIRECT_URL`
-to get there and exited `verified-early`, and gate 4.2 pinned that setting.
+6.1 had to redirect to `/dashboard/`, the model edited `settings.py` to get
+there and exited `verified-early`, and gate 4.2 pinned the login settings.
 The wave was rolled back and the run ended with the site unfinished, though
 `redirect('/dashboard/')` in the view satisfies both.
 

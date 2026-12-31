@@ -3,9 +3,9 @@
 A step is only ever told about its own `verify:`. When its edit turns an
 earlier step's check red, the wave is rolled back and the run ends, though
 the model never learned what it broke. Measured 2026-12-30, django-webapp:
-a view had to redirect to `/dashboard/`, the model changed
-`LOGIN_REDIRECT_URL` to get there, and an earlier step had pinned that
-setting. Redirecting in the view satisfied both.
+a view had to redirect to `/dashboard/`, the model edited the login settings
+to get there, and an earlier step's check had pinned them. Redirecting in the
+view satisfied both.
 
 The step is retried once, shown the check it broke. It has to pass that
 check AND its own, so undoing its work is not a way out, and the caller then
