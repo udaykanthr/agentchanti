@@ -51,6 +51,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   check fails because something is missing at the project root but present
   in the folder the step works in, it is retried from there, and used only
   if it passes. Before, the model could add stray files to satisfy it.
+  Python import paths are corrected as well as file paths. If the corrected
+  check still fails, the model is shown that failure, and a stray
+  `__init__.py` that only the wrong form of a check needed is removed.
 - **A passing check on some tests no longer stands for all of them.** After
   the plan's own test command passes, the project's whole suite runs too.
   Failures in tests the run did not write are reported, not held against it.
