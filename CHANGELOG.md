@@ -56,6 +56,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **An acceptance test is no longer refused for having "input" in a name.**
+  A test called `test_whitespace_only_input` was read as one that waits for
+  a person, which could fail a run whose code was correct.
 - **A command that creates a folder in the wrong place is corrected.** When
   the plan says where the folder belongs, it is moved there, instead of
   leaving a copy that later steps and tests can mistake for the real one.

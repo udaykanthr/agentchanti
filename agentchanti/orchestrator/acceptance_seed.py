@@ -988,9 +988,19 @@ The contract you wrote, to revise rather than start over:
 
 
 def interactive_reason(src: str) -> str | None:
-    """Which human-in-the-loop construct makes this contract unattendable."""
+    """Which human-in-the-loop construct makes this contract unattendable.
+
+    `input(` has to be a real call. Measured 2026-12-31: as text it is also
+    in `def test_whitespace_only_input(self)`, so a contract for a string
+    function was refused twice and a correct run failed with no evidence.
+    """
+    try:
+        called = {n.func.id for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    except (SyntaxError, ValueError):
+        called = set(re.findall(r"(?<![\w.])(?:raw_)?input(?=\()", src))
     for marker in _INTERACTIVE_MARKERS:
-        if marker in src:
+        if (marker[:-1] in called if marker.endswith("(") else marker in src):
             return marker
     return None
 

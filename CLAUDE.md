@@ -1004,6 +1004,11 @@ Every gate was green, the suite passed, the smoke test launched the app, and the
 
 It is also **self-concealing**, which is what makes it worse than an ordinary unsatisfiable check: it leaves a real application window parked on the desktop waiting for a keypress. That reads as a hung program, and it sent the reader debugging a rendering bug that did not exist — three separate hypotheses (a `_resize` early-return, a `window-event` handler override, focus auto-pause) all disproved by measurement before the contract itself turned out to be the whole story.
 
+`input(` counts only as a real call. Measured 2026-12-31 on benchmark task
+`feature`: as text it also sits inside `def test_whitespace_only_input(self)`,
+so a contract for a string function was refused twice, nothing independent was
+left, and a correct run exited 1.
+
 Matched **anywhere in the source, not line-anchored**: the measured contract imported tkinter lazily inside a method (`    import tkinter as tk`), so an `^import` scan would have missed the one construct that mattered. Judged on constructs rather than prose, because matching words like "press" or "observe" would fire on `assertEqual(hud["controls_text"], "Press Space to launch")` — a legitimate assertion, and a test pins that it is not accused.
 
 Repaired rather than refused outright: a contract that asks a human usually checks the RIGHT behaviours and only reads them the wrong way, so the strong draft is worth recovering. Refused if the retry is still interactive — keeping it would guarantee a failed run over code that may be perfect, and no file is the honest outcome. Screened in the runnability repair path too, since a repair is free to introduce this defect even when the original did not. Rule 8 of the seeding prompt forbids it up front, because never generating one is cheaper than detecting and regenerating.

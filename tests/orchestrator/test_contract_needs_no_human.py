@@ -80,6 +80,7 @@ class InteractiveContractsAreRefused(unittest.TestCase):
     def test_every_way_of_asking_a_person(self):
         for src, marker in (
             ("answer = input('score? ')", "input("),
+            ("def ask():\n    return int(input ('n? '))", "input("),
             ("import tkinter", "tkinter"),
             ("from getpass import getpass", "getpass"),
             ("import msvcrt; msvcrt.getch()", "msvcrt.getch"),
@@ -99,6 +100,10 @@ class InteractiveContractsAreRefused(unittest.TestCase):
             'self.assertEqual(hud["controls_text"], "Press Space to launch")',
             'self.assertIn("observe", doc)',
             "# the user presses the flipper key\nassert g.flip()",
+            # Measured 2026-12-31: refused twice, for a string function.
+            "def test_whitespace_only_input(self): pass",
+            "game.handle_input('left')",
+            '"""It never calls input()."""\nassert g.flip()',
         ):
             with self.subTest(src=src[:40]):
                 self.assertIsNone(interactive_reason(src))
