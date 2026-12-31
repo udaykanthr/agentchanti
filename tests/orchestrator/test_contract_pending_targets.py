@@ -102,6 +102,41 @@ def test_a_deferral_is_not_a_verdict(project):
     assert len(ex.commands) > runs
 
 
+ADDS_LATER = """
+    import unittest
+
+    import project
+
+
+    class Contract(unittest.TestCase):
+        def test_new_function(self):
+            self.assertEqual(project.reverse_words("a b"), "b a")
+            self.assertEqual(project.reverse_words(""), "")
+"""
+
+
+def test_the_contract_waits_until_the_code_is_written(project):
+    """Measured 2026-12-31: a CMD step ran, the function was a later step's
+    work, and `module has no attribute` was read as a broken contract."""
+    _write_contract(project, ADDS_LATER)
+    client = ScriptedClient()                  # any generation would raise
+    ex = RealExecutor(project)
+    assert verify_contract_runs(ex, str(project), client, "a game",
+                                code_pending=True) is None
+    assert not client.prompts and not ex.commands
+
+
+def test_once_the_code_is_written_a_crash_is_repaired(project):
+    _write_contract(project, GENUINE_CRASH)
+    broken = textwrap.dedent(GENUINE_CRASH).strip()
+    for kw in ({"code_pending": False}, {"code_pending": True, "final": True}):
+        reset_contract_repairs()
+        client = ScriptedClient(broken, broken)
+        verify_contract_runs(RealExecutor(project), str(project), client,
+                             "a game", **kw)
+        assert client.prompts, kw
+
+
 def test_the_final_check_never_defers_on_the_plan(project):
     """There is no later step at the end; a missing file is then real."""
     _write_contract(project, NEEDS_README)
@@ -154,3 +189,4 @@ def test_the_pipeline_passes_the_later_waves_targets():
     src = inspect.getsource(cli._main_impl)
     assert "waves[wave_idx + 1:]" in src
     assert "pending_targets=_pending_targets" in src
+    assert "code_pending=any(" in src

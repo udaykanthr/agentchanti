@@ -2855,6 +2855,10 @@ def _main_impl():
                     executor, os.getcwd(), llm_client, args.task,
                     identity_task=getattr(args, "_raw_task", None),
                     pending_targets=_pending_targets,
+                    code_pending=any(
+                        getattr(_ps, "index", None) in _later
+                        and _ps.step_type == "CODE"
+                        for _ps in (plan_steps_parsed or [])),
                     declared_exports=_declared_exports)
                 if _fixed:
                     # The snapshot must learn the new bytes, or the repair

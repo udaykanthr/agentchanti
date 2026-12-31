@@ -2402,7 +2402,7 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
                          identity_task: str = None,
                          max_repairs: int = 1,
                          final: bool = False,
-                         pending_targets=None,
+                         pending_targets=None, code_pending=False,
                          declared_exports=None):
     """Execute the seeded contract; repair it once if it cannot run.
 
@@ -2437,6 +2437,15 @@ def verify_contract_runs(executor, root: str, llm_client, task: str,
         return None                       # absent, or not ours to touch
     repairs_left = _REPAIR_STATE.get(path, 0) < max_repairs
     if not final and (not repairs_left or path in _JUDGED):
+        return None
+    if code_pending and not final:
+        # Unfinished code fails in as many ways as there are things not
+        # written yet. Measured over ten archived "crashes" (2026-12-31):
+        # nine were a function, module, page or tool a later step added,
+        # each paying for up to two repairs of a sound contract, some of
+        # which replaced it.
+        log.debug("[AcceptanceSeed] steps that write code are still to run "
+                  "— deferring the runnability check")
         return None
     # The FINAL check always runs it, whatever the mid-run bookkeeping says.
     # That costs nothing net: `run_pre_existing_tests` needs a fresh result

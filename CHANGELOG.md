@@ -56,6 +56,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **An acceptance test is not judged before the code is written.** It used to
+  run between steps, so "function not found" was read as a broken test and
+  paid for a rewrite. It now waits for the last step that writes code.
 - **An acceptance test is no longer refused for having "input" in a name.**
   A test called `test_whitespace_only_input` was read as one that waits for
   a person, which could fail a run whose code was correct.
