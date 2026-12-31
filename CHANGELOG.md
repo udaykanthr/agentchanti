@@ -56,6 +56,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **A plan check that crashes in its own setup no longer ends the run.** Its
+  setup can be corrected, but everything it asserts must stay word for word,
+  and it still has to pass. The summary says when this happened.
 - **Multi-line commands work on Windows.** Only the first line ran, and it
   was reported as a success.
 - **A step that must create a file is reminded to write it.** One spent all

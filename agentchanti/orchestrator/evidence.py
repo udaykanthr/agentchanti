@@ -109,14 +109,22 @@ class Evidence:
     # Plan checks dropped as proven wrong (see workaround_files). The run
     # may still succeed, but never without saying which ones.
     set_aside: tuple = ()
+    # Plan checks whose crashing setup was rewritten (see gate_rewrite).
+    rewritten: int = 0
 
     @property
     def set_aside_note(self) -> str:
-        if not self.set_aside:
-            return ""
-        return (f"{len(self.set_aside)} plan check(s) set aside, because they "
+        notes = []
+        if self.set_aside:
+            notes.append(
+                f"{len(self.set_aside)} plan check(s) set aside, because they "
                 f"passed only with a file the plan never asked for: "
                 f"{'; '.join(self.set_aside)}.")
+        if self.rewritten:
+            notes.append(
+                f"{self.rewritten} plan check(s) crashed in their own setup, "
+                f"which was rewritten; what they assert is unchanged.")
+        return " ".join(notes)
 
     @property
     def headline(self) -> str:
@@ -137,7 +145,8 @@ class Evidence:
         if self.repaired:
             verdict += f" after {self.repaired} repair round(s)"
         line = f"Evidence: {verdict} ({self.kind}) — {self.detail}"
-        return f"{line} — {self.set_aside_note}" if self.set_aside else line
+        note = self.set_aside_note
+        return f"{line} — {note}" if note else line
 
 
 def _norm(path: str) -> str:

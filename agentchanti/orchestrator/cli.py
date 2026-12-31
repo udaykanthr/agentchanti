@@ -2589,6 +2589,8 @@ def _main_impl():
     # regressions and rolled back instead of shipped.
     from .wave_snapshots import ProjectSnapshots, get_gate_ledger
     get_gate_ledger().reset()
+    from .gate_rewrite import reset_rewritten
+    reset_rewritten()
     snapshots = ProjectSnapshots(
         os.getcwd(), enabled=getattr(cfg, "WAVE_SNAPSHOTS", True))
     snapshots.start()
@@ -3247,6 +3249,9 @@ def _main_impl():
         _evidence = replace(_evidence, set_aside=tuple(
             f"step {_lbl or '?'} (needed {', '.join(_fs)})"
             for _lbl, _fs in _aside.values()))
+    from .gate_rewrite import rewritten_gates
+    if rewritten_gates():
+        _evidence = replace(_evidence, rewritten=len(rewritten_gates()))
     log.info(_evidence.log_line())
 
     if (pipeline_success and not _evidence.independent

@@ -1381,6 +1381,25 @@ files are also named in the recovery context, recomputed per attempt. The
 bound is unchanged: this only declines the EARLY exit, so a done claim on
 a green gate still passes and the ghost reports what is missing.
 
+### A Check That Crashes In Its Own Setup (orchestrator/gate_rewrite.py)
+
+Measured twice in django-webapp: a check passed Django a list where a URL
+module belongs, and one called `form.is_valid()` with no tables. Each raised
+over every possible site, took 16 turns and ended the run.
+`observe_gate_verdict` cannot call these stalled, since a traceback means the
+command reached the code.
+
+Before recovery, and again if recovery fails, the model is asked for a new
+setup, twice at most. **Only the setup may change.** `same_claims` compares
+syntax trees: every assertion, every project import and every statement using
+a project name (or a value made from one) must return word for word and in
+order. A new mock, `except`, `if` or exit is refused, and the result is used
+only if it passes, so wrong code still fails. On the two archived sites 7 of 8
+rewrites by gpt-5.6-terra passed, and none passed once the dashboard's login
+check was removed. An AssertionError or a missing module is a verdict, never a
+crash. The summary says how many checks were rewritten
+(`Evidence.rewritten`). Classic diagnosis does not use this.
+
 ### A Step That Never Writes Its File (agent_loop.py, executor.py)
 
 Measured 2026-12-31, pacman-strict: a TEST step spent 16 turns over two loops
