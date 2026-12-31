@@ -35,6 +35,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **Plain websites, canvas games and Node servers can pass the built-in
   JavaScript check.** It required a build script or an `index.js`, so a
   correct site made of HTML, CSS and a script always failed the run.
+- **A JavaScript project's own test script is used.** A Vite app tested with
+  `node --test` was run through Vitest, which finds no tests in such files,
+  so working tests were rewritten and the run failed.
 - **A command that only mentions "shutdown" is no longer refused.** The
   safety check matched the word inside a printed message.
 - **A Django site's forgot-password form is now submitted, not just
