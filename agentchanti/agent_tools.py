@@ -377,6 +377,11 @@ _INLINE_SCRIPT_PAYLOAD_RE = re.compile(
     re.IGNORECASE)
 
 
+_INSTALL_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b[^&|;\n]*",
+    re.IGNORECASE)
+
+
 def _blank_inline_scripts(command: str) -> str:
     return _INLINE_SCRIPT_PAYLOAD_RE.sub(lambda m: m.group(1) + '""',
                                          command)
@@ -400,8 +405,10 @@ def dev_server_reason(command: str) -> str | None:
     is still refused. A script that spawns a server through child_process
     is not caught; the job object reaps it at timeout.
     """
-    if not command or not _DEV_SERVER_RE.search(
-            _blank_inline_scripts(command)):
+    # Installing a server is not starting one: `npm install -D vite` ends with
+    # the word that starts it.
+    if not command or not _DEV_SERVER_RE.search(_INSTALL_RE.sub(
+            "", _blank_inline_scripts(command))):
         return None
     return (
         f"ERROR: refusing to run '{command.strip()[:160]}'. It starts a "

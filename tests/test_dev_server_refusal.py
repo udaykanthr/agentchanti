@@ -64,3 +64,19 @@ def test_a_server_named_inside_a_script_is_not_a_server(cmd):
 ])
 def test_a_server_outside_the_script_is_still_refused(cmd):
     assert dev_server_reason(cmd) is not None
+
+
+@pytest.mark.parametrize("command", [
+    "npm install react react-dom && npm install --save-dev vite",
+    "npm i -D nodemon", "yarn add vite", "pnpm add -D vite && npm run build"])
+def test_installing_a_server_is_not_starting_one(command):
+    from agentchanti.agent_tools import dev_server_reason
+    assert dev_server_reason(command) is None
+
+
+@pytest.mark.parametrize("command", [
+    "npm install && vite", "npm install vite && npx vite",
+    "npm ci; npm run dev"])
+def test_starting_one_after_an_install_is_still_refused(command):
+    from agentchanti.agent_tools import dev_server_reason
+    assert dev_server_reason(command)

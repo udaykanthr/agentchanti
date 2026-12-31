@@ -60,7 +60,7 @@ LANGUAGE: the programming language, in one word.
 FEATURES: numbered items, one line each, saying what the user sees or does. First everything the request asks for, keeping its exact numbers and names. {extras}
 INTERFACE: the entry file, and for the core logic (usable without a display or a server) the file, class or function, arguments, methods and attributes with exact names, types and behaviour, precise enough for someone else to write tests from.
 STAGES: one line per stage, as "1: items 1-6". Use a single stage unless there are more than 12 items or several separate parts such as a server and a web page. Each stage must work and be testable by itself.
-CHECK: one shell command, run from the project folder, that builds the project if it has a build and runs its own tests by naming their folder or file. It must exit 0 only when they pass. Dependencies are already installed when it runs."""
+CHECK: one shell command, run from the project folder, that builds the project if it has a build and runs every one of its own tests, including those later stages add: name their folder or a pattern such as tests/*.test.js, not single files. It must exit 0 only when they pass. Dependencies are already installed when it runs."""
 
 _EXTRAS_NEW = (
     "Then what makes this kind of product feel polished, at least one item "
