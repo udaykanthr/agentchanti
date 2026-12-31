@@ -2189,6 +2189,26 @@ earns a model call only when the plan named the consumer (`imported_by`);
 otherwise it is logged. The cost: a component the plan never said to mount,
 and nobody mounted, is noted rather than repaired.
 
+### The Step That Broke A Gate Was Never Told (orchestrator/gate_retry.py)
+
+A step sees only its own `verify:`. Measured 2026-12-30, django-webapp: step
+6.1 had to redirect to `/dashboard/`, the model changed `LOGIN_REDIRECT_URL`
+to get there and exited `verified-early`, and gate 4.2 pinned that setting.
+The wave was rolled back and the run ended with the site unfinished, though
+`redirect('/dashboard/')` in the view satisfies both.
+
+`_enforce_monotonic_gates(retry=...)` now gives the wave one recovery loop
+where the rollback would happen, after the workaround and suite-conflict
+rules. The loop is shown the red gates and must pass them AND the wave's own
+(`also_verify`), because undoing the step's work also turns the red gate
+green. `also_verify` is a list rather than an `&&` chain, whose quoting
+cmd.exe can misread, and it disables the loop's two shortcuts that trust a
+single command. Then every recorded gate is re-run. Declined when a step in
+the wave has no recorded gate of its own, and discarded when an existing
+test or test config changed. One attempt, no escalation. Only the wave loop
+passes it: later stages have their own repair paths. `api.py` has no
+rollback, so this is CLI-only.
+
 ### Key Subsystems
 
 - **Config** (`config.py`): Priority resolution: CLI args > env vars > `.agentchanti.yaml` > defaults

@@ -910,6 +910,7 @@ def run_agent_loop(
     preload_files: list[str] | None = None,
     preload_full_paths: set[str] | None = None,
     required_files: set[str] | None = None,
+    also_verify: list[str] | None = None,
     _recovery: bool = False,
     attempt_label: str = "first attempt",
 ) -> tuple[bool, str]:
@@ -928,6 +929,10 @@ def run_agent_loop(
     them is missing the loop declines to exit EARLY on a green gate —
     only that exit, so the guard can spend turns the step already had but
     can never turn a passing step into a failing one.
+
+    *also_verify* are further commands that must pass together with
+    ``verify_cmd`` for it to count as passed. Separate commands rather than
+    one ``&&`` chain, whose quoting cmd.exe can misread.
 
     Returns the same ``(success, error_info)`` contract as the step
     handlers in ``step_handlers.py``.
@@ -1076,7 +1081,7 @@ def run_agent_loop(
         the loop itself produced. Recovery loops only — CODE/TEST gates
         keep strict semantics.
         """
-        return (_recovery and verify_cmd is not None
+        return (_recovery and verify_cmd is not None and not also_verify
                 and commands_equivalent_modulo_flags(last_ok_cmd, verify_cmd))
 
     from .wave_snapshots import (describe_abnormal_exit, is_abnormal_exit,
@@ -1104,6 +1109,17 @@ def run_agent_loop(
         return h.hexdigest()
 
     def _verify_once(cmd: str | None = None) -> str:
+        result = _verify_single(cmd)
+        if verify_passed(result):
+            for extra in also_verify or ():
+                extra_result = _verify_single(extra)
+                if not verify_passed(extra_result):
+                    return ("exit: failure\nThat command passes, but this one "
+                            f"must pass as well and does not:\n{extra}\n"
+                            f"{extra_result}")
+        return result
+
+    def _verify_single(cmd: str | None = None) -> str:
         # Last line of defence, and the only one covering gates the plan
         # never declared: `verify_cmd_for_language`, a failed CMD step's
         # recovery gate (which is the failed command verbatim), and the
@@ -1448,7 +1464,8 @@ def run_agent_loop(
                     # Only a PASS is reusable: _run_verify self-heals the
                     # environment on failure, and a cached red result would
                     # skip that repair entirely.
-                    if (verify_cmd and _tc is _last_call and _ok
+                    if (verify_cmd and not also_verify
+                            and _tc is _last_call and _ok
                             and _cmd.strip() == verify_cmd.strip()):
                         _self_gate = _content
                 elif _tc.name in ("write_file", "edit_file"):
@@ -1667,7 +1684,7 @@ def run_agent_loop(
                 #
                 # Not when the model ran this very command last: it is
                 # already looking at the output.
-                if not (_last_call is not None
+                if not (_last_call is not None and not also_verify
                         and _last_call.name == "run_command"
                         and (_last_call.arguments.get("command") or "")
                         .strip() == verify_cmd.strip()):
@@ -2042,6 +2059,7 @@ def run_recovery_loop(llm_client, tools: AgentTools, step_text: str,
                       verify_cmd: str | None = None,
                       escalation_client=None,
                       required_files: set[str] | None = None,
+                      also_verify: list[str] | None = None,
                       ) -> tuple[bool, str]:
     """One bounded loop attempt to recover a failed step.
 
@@ -2099,7 +2117,7 @@ def run_recovery_loop(llm_client, tools: AgentTools, step_text: str,
             client, tools, step_text, task,
             display=display, step_idx=step_idx, language=language,
             max_turns=max_turns, verify_cmd=verify_cmd, context=ctx,
-            required_files=required_files,
+            required_files=required_files, also_verify=also_verify,
             _recovery=True, attempt_label=label)
         # Only meaningful when no verify_cmd gated the exit — a passing
         # deterministic check outranks the model's own pessimism.

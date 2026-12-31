@@ -542,7 +542,7 @@ def _green_suites_contradicting(regressions) -> list[tuple[str, str]]:
 
 def _enforce_monotonic_gates(snapshots, executor, stage: str,
                              repair=None, display=None,
-                             authority: str = "") -> bool:
+                             authority: str = "", retry=None) -> bool:
     """Snapshot *stage*, then re-run every acceptance gate recorded so far.
 
     Must be called after **every** stage that can write source files —
@@ -571,6 +571,11 @@ def _enforce_monotonic_gates(snapshots, executor, stage: str,
     not a bad fix, and rolling it back would re-break a working app to
     satisfy the stub. Gates are re-run afterwards; only a still-red gate
     rolls back.
+
+    *retry* is an optional callable given the regressions, invoked once
+    where a rollback would otherwise happen: the step that broke the gate
+    gets one go at satisfying both (see gate_retry). It returns whether its
+    result is worth keeping; every gate is then re-run before it is believed.
 
     Returns True when every gate passes — the stage is then committed and
     becomes the new rollback target. On an unresolved regression the
@@ -688,6 +693,19 @@ def _enforce_monotonic_gates(snapshots, executor, stage: str,
             "[Monotonic] Fix the plan's verify: line for the step(s) above — "
             "it asserts live behaviour on a freshly-constructed object.")
         return False
+
+    if retry is not None:
+        set_status(display, f"Gate regression after {stage} — retrying...")
+        if retry(regressions):
+            still_red = get_gate_ledger().recheck(executor)
+            if not still_red:
+                log.info("[GateRetry] every recorded gate passes again — "
+                         "keeping the changes from %s.", stage)
+                snapshots.commit_wave(stage)
+                snapshots.mark_green()
+                set_status(display, "")
+                return True
+            regressions = still_red
 
     set_status(display, f"Rolling back — {stage} left gate(s) red")
     log.warning("[Monotonic] %s left %d gate(s) red: %s",
@@ -2855,8 +2873,24 @@ def _main_impl():
         # Only a wave that leaves every gate green becomes a rollback target;
         # without this, HEAD (and so the rollback target) silently advances
         # onto the commit that introduced the regression.
+        _retry = None
+        from .agent_loop import agent_loop_enabled, build_step_tools
+        _wave_ps = [s for s in (plan_steps_parsed or []) if s.index in pending]
+        if (len(_wave_ps) == len(pending)
+                and agent_loop_enabled(cfg, llm_client)
+                and not display.budget_check(cfg.BUDGET_LIMIT)):
+            from .gate_retry import make_retry
+            _retry = make_retry(
+                plan_steps=_wave_ps, step_texts=[steps[i] for i in pending],
+                ledger=get_gate_ledger(), root=os.getcwd(),
+                llm_client=llm_client,
+                tools=build_step_tools(
+                    executor, memory, kb_context_builder=kb_context_builder),
+                task=args.task, language=language,
+                max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8))
         if not _enforce_monotonic_gates(
-                snapshots, executor, f"wave {wave_idx + 1}", display=display):
+                snapshots, executor, f"wave {wave_idx + 1}", display=display,
+                retry=_retry):
             pipeline_success = False
             break
 
