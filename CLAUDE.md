@@ -2153,6 +2153,21 @@ wave was rolled back as a REGRESSION. A failing empty collection is not a
 regression when every pass the ledger observed was empty too. One pass that
 ran a test restores the ordinary rule, so deleting tests is still caught.
 
+**A check that needs a file nobody asked for** (`workaround_files.py`).
+Measured 2026-12-30: three gates imported from two folders at once, which no
+directory satisfies, so the model wrote a stray `__init__.py`. That broke
+`manage.py test`, the suite stage had it deleted, every test passed, the
+three gates went red, and the rollback restored the file and failed the run.
+`workaround_behind` puts the file back and runs both sides. The gates are set
+aside only if the whole suite passes without the file and fails with it, each
+red gate passes with it, this run created it, no step declared it, and no
+test or test config changed. Anything unproven keeps the rollback; a build or
+a suite is never set aside. The run may succeed, and `Evidence.set_aside`
+names the checks in the summary and the log. "Declared" is read from
+`memory._plan_declared_files`, fixed before the first step, because a step's
+`target_files` gains the files it wrote. Not covered: a stray file the suite
+does not notice, and an impossible gate no file can satisfy.
+
 **An unused export breaks nothing** (`run_dependency_check`). It is true of
 every file loaded by location, and the exclusion list has no end. It now
 earns a model call only when the plan named the consumer (`imported_by`);

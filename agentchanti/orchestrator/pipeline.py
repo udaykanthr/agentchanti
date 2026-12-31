@@ -4753,6 +4753,8 @@ def run_bulk_test_execution_and_fix(
         _ensure_pytest_available(executor, cwd=subproject_cwd)
 
     # ── Step 1: Run all tests ──
+    from .wave_snapshots import get_gate_ledger
+    get_gate_ledger().full_suite = (base_cmd, subproject_cwd)
     if _wide_output is not None:
         ok, output = False, _wide_output        # just measured, above
     else:

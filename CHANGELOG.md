@@ -46,6 +46,16 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **"No tests found" is not a regression when there never were any.** A
   test command that passed before any test existed, then failed for the
   same reason, rolled back correct work and ended the run.
+- **A plan check that needs a stray file no longer undoes a good repair.**
+  A plan can contain a check no correct project passes, and the model may
+  add a file just to satisfy it. When that file breaks the test suite and
+  is removed again, the check is set aside instead of the file being put
+  back. This needs proof: the whole suite must fail with the file and pass
+  without it, the check must need it, and no test may have changed. The run
+  can still succeed, and its summary names every check set aside.
+- **More test commands are recognised as test suites:** `manage.py test`,
+  Maven, Gradle, `make test`, `dotnet test`, `swift test`, `node --test`
+  and `ctest`.
 - **Unused code no longer costs a model call.** A new file nothing imports
   is repaired only when the plan named the file that should import it.
 - **Scaffolding a new Vite, Vue or Next.js project no longer trips over

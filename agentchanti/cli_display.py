@@ -1207,6 +1207,9 @@ class CLIDisplay:
             else:
                 status_text.append("  ✗  ", style="bold red")
                 status_text.append("Some tasks failed — check logs for details.", style="bold white")
+            if success and evidence is not None and evidence.set_aside:
+                status_text.append("\n     ", style="dim")
+                status_text.append(evidence.set_aside_note, style="yellow")
 
             metrics = Text()
             metrics.append("  Tokens  ", style="dim")
@@ -1242,6 +1245,8 @@ class CLIDisplay:
                   + (f"  |  Cost: ${t.total_cost:.4f}" if t.total_cost > 0 else ""))
             if unverified:
                 print(f"  {evidence.headline}")
+            if success and evidence is not None and evidence.set_aside:
+                print(f"  {evidence.set_aside_note}")
 
     # ── Static helpers (backward compat) ──────────────────────────────────────
 

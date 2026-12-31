@@ -39,6 +39,8 @@ def ledger_with_regression(monkeypatch):
                "200, got 404\n    at Object.<anonymous>")
 
     class _Ledger:
+        full_suite = None
+
         def gates(self): return {"node -e \"...\"": "5.1"}
         def recheck(self, executor, timeout=300):
             return [("node -e \"...\"", "5.1", FAILURE)]
@@ -71,6 +73,8 @@ def test_the_gate_name_is_still_logged(caplog, ledger_with_regression):
 def test_an_empty_output_says_so_rather_than_logging_nothing(caplog,
                                                              monkeypatch):
     class _Ledger:
+        full_suite = None
+
         def gates(self): return {"cmd": "3.1"}
         def recheck(self, executor, timeout=300):
             return [("cmd", "3.1", "")]
