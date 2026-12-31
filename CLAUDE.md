@@ -880,6 +880,14 @@ passed and the ninth hit `NoReverseMatch: 'password_reset_confirm'`, a
 reset email linking to a route nobody wrote, so the page returned a 500
 for any registered address. Every gate and external probe had passed.
 
+**The project's own runner may collect it too.** Measured 2026-12-31: a plan
+gated on `python spacious_site/manage.py test`, which from the root finds
+this contract. Our `setUpModule` then raised, because that command had set
+the test environment up already, and the model overrode `TEST_RUNNER` to get
+past it. Five of the site's ten tests broke and the run claimed success. Both
+archived runs with that gate hold such an override. A second setup is now
+skipped, and the runner's own is used.
+
 **Half a setup is not a setup.** `_with_django_setup` skipped any contract
 that called `django.setup()` itself. Measured 2026-12-30: one did that with no
 path to the project one folder down and no test database, so it never
@@ -2173,6 +2181,11 @@ its own mistake: it moved into `site/` and kept `site\venv\Scripts\python.exe`,
 so the command never started and was read as a red suite. Paths are rewritten
 for the new folder (`_seen_from`), and a command this rule built that cannot
 start is not a verdict.
+
+A runner started from outside its folder is narrowed as well, though it names
+no tests: `python site/manage.py test` looks for them in the current folder.
+Measured 2026-12-31, it ran the seeded contract and none of the site's own
+ten tests, so the unscoped form is run from the script's folder too.
 
 **No tests then, no tests now** (`GateLedger`, `_only_says_no_tests`).
 Measured 2026-12-30: `npm run build && npm test` was recorded green while no

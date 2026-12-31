@@ -143,7 +143,12 @@ def test_no_other_reading_without_proof(tmp_path, cmd, out, planned):
      None, ("$VENV/bin/python manage.py test", "app")),
     ("cd app && python manage.py test core", "python manage.py test", None,
      ("python manage.py test", "app")),
+    # Names no tests, but looks for them in the wrong folder.
+    ("python app\\manage.py test --noinput", "python manage.py test", None,
+     ("python manage.py test --noinput", "app")),
     # Already the whole suite.
+    ("python ./manage.py test", "python manage.py test", None, None),
+    ("cd app && python manage.py test", "python manage.py test", None, None),
     ("python -m pytest -q", "python -m pytest", None, None),
     ("go test ./...", "go test ./...", None, None),
     # Another runner resolves imports differently.

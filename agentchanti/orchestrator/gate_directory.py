@@ -202,10 +202,14 @@ def _seen_from(token: str, folder: str) -> str:
 
 def widened_suite(declared: str, base: str,
                   cwd: Optional[str] = None) -> Optional[WidenedSuite]:
-    """*declared* with its scoping arguments removed, or None.
+    """*declared* with nothing narrowing it, or None if nothing does.
 
     None unless *declared* is the same runner as *base* (the project's
-    ordinary test command) plus something that narrows it. A different
+    ordinary test command) and either names part of the suite or runs a
+    script from outside its folder. The second narrows as well: a runner
+    looks for tests where it is started. Measured 2026-12-31: `python
+    site/manage.py test` found the seeded contract at the root and none of
+    the site's 10 tests, 5 of which were failing. A different
     runner resolves imports differently, and substituting one manufactures
     failures the suite never had; the caller's own comments record that.
 
@@ -228,7 +232,7 @@ def widened_suite(declared: str, base: str,
         want = want[2:]             # `pytest x.py` and `python -m pytest`
 
     kept: List[str] = []
-    dropped = False
+    dropped = moved = False
     i = 0
     for tok in re.findall(r"(?:\"[^\"]*\"|'[^']*'|\S)+", text):
         if tok in everything:
@@ -241,6 +245,7 @@ def widened_suite(declared: str, base: str,
                 kept = [_seen_from(k, folder) for k in kept]
                 cwd = os.path.join(cwd or "", folder)
                 tok = script[-1]
+                moved = os.path.normpath(folder) != "."
             kept.append(tok)
         elif tok.startswith("-"):
             if i == len(want):
@@ -252,7 +257,7 @@ def widened_suite(declared: str, base: str,
                 kept.pop()
         else:
             return None
-    if i < len(want) or not dropped:
+    if i < len(want) or not (dropped or moved):
         return None
     return WidenedSuite(" ".join(kept + everything), cwd or None)
 

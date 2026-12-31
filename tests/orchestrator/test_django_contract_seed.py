@@ -136,6 +136,50 @@ django.setup()
 """ + DJANGO
 
 
+def _site(tmp_path):
+    pytest.importorskip("django")
+    subprocess.run([sys.executable, "-m", "django", "startproject", "site1"],
+                   cwd=tmp_path, check=True)
+    (tmp_path / "site1" / "site1" / "urls.py").write_text(
+        "from django.http import HttpResponse\n"
+        "from django.urls import path\n"
+        "urlpatterns = [path('', lambda r: HttpResponse('hi'))]\n")
+    (tmp_path / seed.SEED_BASENAME).write_text(seed._with_django_setup(DJANGO))
+    tests = tmp_path / "site1" / "site1" / "tests.py"
+    return tests
+
+
+def test_the_projects_own_command_can_collect_it(tmp_path):
+    # Measured 2026-12-31: it raised here, and the model switched off the
+    # site's test setup to get past it, breaking the site's own tests.
+    _site(tmp_path)
+    p = subprocess.run([sys.executable, "site1/manage.py", "test"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert p.returncode == 0 and "Ran 2 tests" in p.stderr, p.stderr
+    assert not (tmp_path / "site1" / "db.sqlite3").exists()
+
+
+@pytest.mark.parametrize("body, hidden", [("assert 0", True), ("pass", False)])
+def test_the_sites_own_tests_are_found_from_its_folder(
+        tmp_path, monkeypatch, body, hidden):
+    from agentchanti.executor import Executor
+    from agentchanti.orchestrator.pipeline import _failing_unscoped_suite
+    tests = _site(tmp_path)
+    tests.write_text("from django.test import SimpleTestCase\n"
+                     "class T(SimpleTestCase):\n"
+                     f"    def test_own(self): {body}\n")
+    monkeypatch.chdir(tmp_path)
+    gate = "python site1/manage.py test --noinput"
+    ex = Executor()
+    assert ex.run_command(gate)[0]      # green either way: never ran test_own
+    got = _failing_unscoped_suite(gate, "python manage.py test", None,
+                                  {"site1/site1/tests.py": ""}, ex)
+    assert bool(got) == hidden
+    if hidden:
+        assert got[:2] == ("python manage.py test --noinput", "site1")
+        assert "test_own" in got[2]
+
+
 @pytest.mark.parametrize("source", [DJANGO, HALF_SETUP])
 def test_it_runs_against_a_real_project_in_a_subfolder(tmp_path, source):
     pytest.importorskip("django")

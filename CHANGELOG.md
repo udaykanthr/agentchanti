@@ -40,7 +40,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   which a suite built on `django.test.TestCase` does not need. Accepted
   ones could not run either, because `python -m unittest` loads no Django
   settings and creates no test database. Both are handled now. A refused
-  reply also logs its reason, and the retry is told what was wrong.
+  reply also logs its reason, and the retry is told what was wrong. They
+  also run when the site's own test command picks them up; before, that
+  crashed, and the model could break the site's test settings to avoid it.
 - **The model is shown why the automatic check failed.** After each edit
   agentchanti runs the step's check, but a failure was not passed on, so
   the next turn was spent editing blind or re-running it.
@@ -55,7 +57,8 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
 - **A passing check on some tests no longer stands for all of them.** After
-  the plan's own test command passes, the project's whole suite runs too.
+  the plan's own test command passes, the project's whole suite runs too,
+  from the project's own folder.
   Failures in tests the run did not write are reported, not held against it.
 - **"No tests found" is not a regression when there never were any.** A
   test command that passed before any test existed, then failed for the

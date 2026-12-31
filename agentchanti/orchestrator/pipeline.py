@@ -4477,7 +4477,7 @@ def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
     wide = widened_suite(declared, base_cmd, cwd)
     if wide is None:
         return None
-    _logger.info("[BulkTest] Scoped gate passed — running the whole suite: "
+    _logger.info("[BulkTest] Plan's gate passed — running the whole suite: "
                  "%s (cwd=%s)", wide.cmd, wide.cwd or ".")
     ok, out = executor.run_command(wide.cmd, cwd=wide.cwd)
     if not ok and is_abnormal_exit(getattr(executor, "last_exit_code", None)):
@@ -4499,8 +4499,9 @@ def _failing_unscoped_suite(declared: str, base_cmd: str, cwd: str | None,
     elif failures_are_foreign(out, test_files, wide.cwd or "."):
         why = "every failure is in a test file this run did not write"
     else:
-        _logger.warning("[BulkTest] `%s` passes but `%s` FAILS — the scoped "
-                        "gate was hiding it", declared, wide.cmd)
+        _logger.warning("[BulkTest] `%s` passes but `%s` (cwd=%s) FAILS — the "
+                        "plan's gate was hiding it", declared, wide.cmd,
+                        wide.cwd or ".")
         return wide.cmd, wide.cwd, out
     _logger.warning("[BulkTest] `%s` did not pass, but %s — keeping the "
                     "scoped verdict", wide.cmd, why)

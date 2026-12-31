@@ -1135,11 +1135,19 @@ def setUpModule():
     global _agentchanti_runner, _agentchanti_databases
     from django.test.runner import DiscoverRunner
     _agentchanti_runner = DiscoverRunner(verbosity=0, interactive=False)
-    _agentchanti_runner.setup_test_environment()
+    try:
+        _agentchanti_runner.setup_test_environment()
+    except RuntimeError:
+        # The project's own test command collected this file and has
+        # already set everything up, databases included.
+        _agentchanti_runner = None
+        return
     _agentchanti_databases = _agentchanti_runner.setup_databases()
 
 
 def tearDownModule():
+    if _agentchanti_runner is None:
+        return
     _agentchanti_runner.teardown_databases(_agentchanti_databases)
     _agentchanti_runner.teardown_test_environment()
 
