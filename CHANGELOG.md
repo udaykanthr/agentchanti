@@ -56,6 +56,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   Python import paths are corrected as well as file paths. If the corrected
   check still fails, the model is shown that failure, and a stray
   `__init__.py` that only the wrong form of a check needed is removed.
+- **A correct check for code in a subfolder is no longer rewritten into a
+  broken one.** agentchanti ignored `cd site &&` when reviewing the plan's
+  checks and had them rewritten to import from the wrong folder.
 - **An acceptance test is not judged before the code is written.** It used to
   run between steps, so "function not found" was read as a broken test and
   paid for a rewrite. It now waits for the last step that writes code.

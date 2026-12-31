@@ -569,6 +569,20 @@ Steps are matched across attempts by primary **target file**, because that is th
 
 The bound is applicability: a gate is carried only when every *project* module it imports is still produced by some step of the new plan. A stale gate that names a dropped module would fail a correct step forever — the failure mode `gate_integrity` exists for, where one bad gate cost a run 182k tokens and rejected working code.
 
+### A Gate That Says Where It Runs (plan_step.py `check_gate_consistency`)
+
+The check that a gate's imports resolve from the repo root ignored the gate's
+own `cd site &&`, `sys.path.insert(0,'site')` and `PYTHONPATH=site`. Measured
+2026-12-31 over ten archived django-webapp plans: 23 flags, 22 of them on
+correct gates. The repair prompt then demanded that imports "resolve from the
+project root, not from a subdirectory", so correct checks came back importing
+`site.core` from the root. Nothing correct satisfies that, and it is where
+most of the stray `__init__.py` files under "Rules That Name No Framework"
+came from. The gate's own roots are now read, and the repair is told to use
+`cd <folder> &&`. `gate_directory_variants` also accepts a program path
+(`venv\Scripts\python.exe`) that exists only under the step's folder, since
+the shell's error names nothing.
+
 ### Unsatisfiable Gates (orchestrator/gate_integrity.py, plan_optimizer.py)
 
 `gate_integrity` already held one answer to "is the GATE the defect?" — a differential re-run under the other shell's reading of the identical text. Measured 2026-08-17, a run found three more ways to lose: **467k tokens, 20 turns across two models, on a gate no edit could ever have satisfied.**

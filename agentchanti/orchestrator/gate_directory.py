@@ -157,7 +157,16 @@ def gate_directory_variants(cmd: str, output: str, files: Iterable[str],
     def _exists(paths, base=""):
         return any(os.path.exists(os.path.join(root, base, p)) for p in paths)
 
-    missing = [paths for paths in _missing_candidates(output, root)
+    candidates = _missing_candidates(output, root)
+    # `venv\Scripts\python.exe ...` started from outside the folder holding
+    # the venv. The shell only says "cannot find the path", naming nothing.
+    program = re.match(r'"([^"]+)"|(\S+)', cmd.strip())
+    program = (program.group(1) or program.group(2)) if program else ""
+    if re.search(r"[\\/]", program) and program[0] not in "$%~":
+        rel = _relative(program, root)
+        if rel:
+            candidates.append((rel,))
+    missing = [paths for paths in candidates
                if not _exists(paths)
                and not any(p.lower() in promised for p in paths)]
     if not missing:
