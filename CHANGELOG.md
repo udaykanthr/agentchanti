@@ -20,6 +20,11 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **A step that breaks an earlier step's check gets one more try.** The
+  run used to undo the step and stop, and the model was never shown what it
+  had broken. It is now shown the failing check and must pass that and the
+  step's own check together. If any recorded check still fails afterwards,
+  or the retry edited an existing test, the run stops as before.
 - **Recovery no longer finishes a step whose planned files are missing.**
   The first attempt at a step keeps going while a file the plan declared
   has not been written; the recovery attempt did not check. A Django run
