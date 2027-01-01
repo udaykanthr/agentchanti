@@ -1212,13 +1212,11 @@ class CLIDisplay:
             else:
                 status_text.append("  ✗  ", style="bold red")
                 from .llm.base import out_of_credit_notice
-                from .orchestrator.checklist import kept_unverified
+                from .orchestrator.checklist import kept_because
                 _broke = out_of_credit_notice()
                 status_text.append(
                     f"Stopped: {_broke}" if _broke else
-                    "The build passed its own checks, but nothing independent "
-                    "verified it, and require_independent_evidence is set."
-                    if kept_unverified() else
+                    kept_because() or
                     "Some tasks failed — check logs for details.",
                     style="bold white")
             if success and evidence is not None and evidence.set_aside_note:

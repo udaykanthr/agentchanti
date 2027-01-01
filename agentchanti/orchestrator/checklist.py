@@ -85,7 +85,10 @@ _REVIEW = (
     "running program does it and how the user reaches it, starting from "
     "launch. Build or connect anything missing or unreachable, and check that "
     "text fits inside the window or page. Work out every speed and delay in "
-    "real time: a person must be able to follow it and react. Then reply with "
+    "real time: a person must be able to follow it and react. Then drive the "
+    "core logic without a window through long sessions of varied random input, "
+    "until each way it can end has happened, and fix whatever crashes or gets "
+    "stuck. Then reply with "
     "one line per item: number, file and function, how the user reaches it. "
     "Start an item's text with MISSING if any part of it is not built yet.")
 
@@ -136,6 +139,7 @@ class _Run:
         self.unfinished: dict = {}     # agreed features never completed
         self.silent_check = ""         # a failed check that ran no test
         self.memory: dict = {}         # files of learned notes, as they were
+        self.keep = ""                 # a fault not worth starting over for
         self.only_unverified = False   # nothing failed, nothing confirmed it
 
 
@@ -165,9 +169,22 @@ def unfinished_features() -> tuple:
                  sorted(_run.unfinished.items())) if _run is not None else ()
 
 
-def kept_unverified() -> bool:
-    """Whether the run failed only for want of independent evidence."""
-    return _run is not None and _run.only_unverified
+def kept_because() -> str:
+    """Why a failed run keeps its build, as one sentence, or ""."""
+    if _run is None:
+        return ""
+    if _run.keep:
+        return f"{_run.keep}. The build is kept."
+    if _run.only_unverified:
+        return ("The build passed its own checks, but nothing independent "
+                "verified it, and require_independent_evidence is set.")
+    return ""
+
+
+def keep_build(reason: str) -> None:
+    """Fail the run without replacing what it built."""
+    if _run is not None:
+        _run.keep = reason
 
 
 # ── Checklist ────────────────────────────────────────────────────────────
@@ -670,6 +687,8 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
         if not problems or attempt == FIX_ROUNDS or now == shown:
             break                        # unchanged: asking again won't help
         shown = now
+        log.debug("[Checklist] step %d problems:\n%s", step_idx + 1,
+                  "\n\n".join(problems))
         log.info("[Checklist] step %d: %d problem(s), fix round %d/%d",
                  step_idx + 1, len(problems), attempt + 1, FIX_ROUNDS)
         messages.append(Message(role="user", content="\n\n".join(problems)))
@@ -775,6 +794,9 @@ def should_fall_back() -> bool:
     from ..llm.base import out_of_credit_notice
     if (_run is None or out_of_credit_notice()
             or not (_run.snapshot or not _run.files_before)):
+        return False
+    if _run.keep:
+        log.warning("[Checklist] keeping the build: %s", _run.keep)
         return False
     if _run.only_unverified:
         log.warning("[Checklist] keeping the build: it passed its own "

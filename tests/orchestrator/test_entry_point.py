@@ -258,3 +258,30 @@ def test_a_launch_no_edit_can_fix_gets_one_repair_with_tools(
         memory, Executor(), SimpleNamespace(llm_client=object()), None,
         "make a game", "python")
     assert ok and len(calls) == 1
+
+
+@pytest.mark.parametrize("path", [
+    "tests/__init__.py", "game/__init__.py", "tests/helpers.py"])
+def test_a_test_package_is_never_the_program(path):
+    guarded = "if __name__ == '__main__':\n    print(1)\n"
+    assert smoke_test.find_python_entrypoint({path: guarded}) is None
+    assert smoke_test.find_python_entrypoint(
+        {path: guarded, "app.py": guarded}) == "app.py"
+
+
+def test_an_edit_that_changed_nothing_is_not_repeated(project, monkeypatch):
+    crash = (False, "Traceback\nAttributeError: 'Game' has no loop")
+    launches = iter([crash, crash, (True, smoke_test._RUNNING)])
+    edits, repairs = [], []
+    monkeypatch.setattr(smoke_test, "_attempt_fix",
+                        lambda *a, **kw: edits.append(1) or ["main.py"])
+    monkeypatch.setattr(smoke_test, "_repair_launch",
+                        lambda *a, **kw: repairs.append(1) or True)
+    monkeypatch.setattr(smoke_test, "_dependency_named_by", lambda *a: None)
+    monkeypatch.setattr(smoke_test, "_launch", lambda ex, cmd: next(launches))
+    memory = FileMemory()
+    memory.update({"main.py": GAME})
+    ok, _ = smoke_test.run_smoke_verification(
+        memory, Executor(), SimpleNamespace(llm_client=object()), None,
+        "make a game", "python")
+    assert ok and (len(edits), len(repairs)) == (1, 1)

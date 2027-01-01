@@ -56,7 +56,10 @@ def find_python_entrypoint(memory_files: dict[str, str]) -> str | None:
         if not norm.endswith(".py") or norm.startswith("_"):
             continue
         base = norm.rsplit("/", 1)[-1]
-        if base == "conftest.py" or _is_test_file(norm):
+        # A package marker is never the program. Measured 2027-01-02: tests
+        # written into `tests/__init__.py` were launched as the game.
+        if (base in ("conftest.py", "__init__.py") or _is_test_file(norm)
+                or {"tests", "test"} & set(norm.split("/")[:-1])):
             continue
         if not isinstance(content, str) or not _MAIN_GUARD_RE.search(content):
             continue
@@ -174,7 +177,12 @@ def launch_problem(executor, root: str, entry: str) -> str:
     if ok and _RUNNING not in out and opens_a_window(files):
         return (f"`{cmd}` opens a window program that closes by itself at once "
                 f"with no error, so a user never sees it. Its main loop is "
-                f"never entered, or ends immediately.\n{out[-800:]}")
+                f"never entered, or ends immediately. If a test needs a method "
+                f"to return at once, put the loop in `{entry}` instead."
+                f"\n{out[-800:]}")
+    if ok and _RUNNING in out:
+        from .play_check import play_problem
+        return play_problem(executor, root, entry, files)
     if (ok or _is_headless_failure(out)
             or _is_cli_awaiting_arguments(out, entry, files)):
         return ""
@@ -1114,8 +1122,8 @@ def _repair_launch(out: str, cmd: str, memory, executor, coder, display,
         return False
     run_recovery_loop(
         llm_client, build_step_tools(executor, memory, project_root="."),
-        step_text=(f"Make the program start and stay open when a user runs "
-                   f"`{cmd}`. Keep every feature: do not remove or disable "
+        step_text=(f"Make the program start, stay open and never crash when a "
+                   f"user runs `{cmd}`. Keep every feature: do not remove or disable "
                    "anything to get rid of the error."),
         task=task, error_info=out[-3000:],
         display=_status_only(display, "Launch"),
@@ -1227,7 +1235,7 @@ def run_smoke_verification(
     prev_out = ""
     prev_fixed: list[str] = []
     attempt = 0
-    looped = False
+    looped = played = False
     env_repairs: list[str] = []
     from .checklist import promised_entry
     from .entry_point import opens_a_window
@@ -1241,7 +1249,29 @@ def run_smoke_verification(
                     "immediately.")
         if ok:
             _logger.info("[SmokeTest] App launched successfully (%s)", entry)
-            return True, ""
+            # New projects only: elsewhere the crash may not be this run's.
+            before = getattr(memory, "_files_at_start", None)
+            new = bool(promised_entry()) or (before is not None and not any(
+                str(p).endswith(".py") for p in before))
+            if not new or _RUNNING not in out:
+                return True, ""
+            from .entry_point import python_files
+            from .play_check import play_problem
+            out = play_problem(executor, ".", entry, python_files("."))
+            if not out:
+                return True, ""
+            _logger.warning("[SmokeTest] %s", out[-1500:])
+            if not played:
+                played = True
+                _REPAIRS_APPLIED.add("launch")
+                if _repair_launch(out, cmd, memory, executor, coder, display,
+                                  task, language, cfg):
+                    memory_files = memory.all_files()
+                    continue
+            # It starts, so it is kept: starting over has produced worse.
+            from .checklist import keep_build
+            keep_build(f"`{cmd}` starts, but crashes while it is being used")
+            return False, f"[SmokeTest] {out[:1500]}"
         if _is_headless_failure(out):
             _logger.info(
                 "[SmokeTest] No display available — skipping runtime check")
@@ -1292,8 +1322,11 @@ def run_smoke_verification(
             )
         prev_out = out
         _REPAIRS_APPLIED.add("launch")
-        fixed = _attempt_fix(out, cmd, memory, executor, coder, entry,
-                             stuck_note=stuck_note)
+        # An edit that changed nothing is not asked for again. Measured
+        # 2027-01-02: two of them reworded a comment in `main.py` while the
+        # loop was missing from another file.
+        fixed = [] if stuck_note and not looped else _attempt_fix(
+            out, cmd, memory, executor, coder, entry, stuck_note=stuck_note)
         if not fixed and not looped:
             # That fix may only change the files it was shown. Measured
             # 2027-01-02: `main.py` imported a module nobody wrote, no reply

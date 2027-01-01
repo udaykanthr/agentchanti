@@ -174,6 +174,29 @@ the other a `run()` nothing calls.
   build whose own test passed was set aside over an impossible scenario.
   `_says_nothing` asks the same about any check that collected it.
 
+### A Game That Starts And Then Crashes (play_check.py, play_driver.py)
+
+Measured 2027-01-02: of ten generated games in one round, two started, passed
+their tests and crashed in play. One died at its first game over, where a sound
+was None; a Pac-Man died in a long game on a direction that was None. Both runs
+reported success.
+
+- `play_problem` runs the entry with SDL's dummy drivers in three temporary
+  copies, each with its own seed, and posts random keys and clicks for 12
+  seconds. Copies, because playing writes high scores.
+- **Only a traceback through the project's own files counts.** Closing,
+  hanging, a missing module and a device error are not findings.
+- It runs in the build's fix rounds (`launch_problem`) and again after the
+  final launch, for new projects only. There it gets one repair with tools.
+- **A crash that stays fails the run and keeps the build** (`keep_build`). A
+  game that starts is worth more than a second attempt, which was often worse.
+- Pygame only. It says nothing about speed or whether the rules are right.
+
+The same round launched `tests/__init__.py` as the game, because it held a
+`__main__` guard and the real `main.py` was empty; and two launch fixes in a
+row reworded a comment, so an edit that changes nothing now goes straight to
+`_repair_launch`.
+
 ### A Review That Admits What Is Missing (checklist.py `_unfinished`)
 
 Measured 2027-01-02, the same prompt: the review read "9. full-screen toggle &

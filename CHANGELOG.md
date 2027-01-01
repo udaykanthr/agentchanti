@@ -30,6 +30,11 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **The finished program is started before the build is accepted**, and a crash
   goes back to the model that wrote it. A window program that closes at once
   with no error no longer counts as launched.
+- **A new pygame program is played before it is accepted.** Random keys and
+  clicks for 12 seconds, in copies of the project. A crash goes back to be
+  fixed; if it cannot be, the run fails and the build is kept.
+- **A test package is never launched as the program**, and a launch fix that
+  changed nothing is followed by a repair that can edit every file.
 - **Features the model itself calls unfinished are sent back.** A review that
   said "not implemented" or "placeholder" was logged and ignored. They are now
   built, up to two more rounds, and the summary names any that remain. The
