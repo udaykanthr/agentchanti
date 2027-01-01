@@ -3362,6 +3362,9 @@ def _main_impl():
     from .gate_rewrite import rewritten_gates
     if rewritten_gates():
         _evidence = replace(_evidence, rewritten=len(rewritten_gates()))
+    from .checklist import unfinished_features
+    if unfinished_features():
+        _evidence = replace(_evidence, unfinished=unfinished_features())
     log.info(_evidence.log_line())
 
     if (pipeline_success and not _evidence.independent

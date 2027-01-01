@@ -1199,17 +1199,26 @@ class CLIDisplay:
                 status_text.append("\n     ", style="dim")
                 status_text.append(evidence.detail, style="dim yellow")
             elif success:
-                status_text.append("  ✓  ", style="bold green")
-                status_text.append("All tasks completed successfully!", style="bold white")
+                _partial = getattr(evidence, "unfinished", ())
+                status_text.append("  ~  " if _partial else "  ✓  ",
+                                   style="bold yellow" if _partial
+                                   else "bold green")
+                status_text.append(
+                    evidence.headline if _partial else
+                    "All tasks completed successfully!", style="bold white")
                 if evidence is not None:
                     status_text.append("\n     ", style="dim")
                     status_text.append(f"Verified by {evidence.kind}.", style="dim green")
             else:
                 status_text.append("  ✗  ", style="bold red")
                 from .llm.base import out_of_credit_notice
+                from .orchestrator.checklist import kept_unverified
                 _broke = out_of_credit_notice()
                 status_text.append(
                     f"Stopped: {_broke}" if _broke else
+                    "The build passed its own checks, but nothing independent "
+                    "verified it, and require_independent_evidence is set."
+                    if kept_unverified() else
                     "Some tasks failed — check logs for details.",
                     style="bold white")
             if success and evidence is not None and evidence.set_aside_note:

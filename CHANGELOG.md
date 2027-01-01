@@ -27,6 +27,16 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   still get a working build discarded.
 - **A generated acceptance test that hangs gets one minute after the first
   time**, not three minutes at every check.
+- **The finished program is started before the build is accepted**, and a crash
+  goes back to the model that wrote it. A window program that closes at once
+  with no error no longer counts as launched.
+- **Features the model itself calls unfinished are sent back.** A review that
+  said "not implemented" or "placeholder" was logged and ignored. They are now
+  built, up to two more rounds, and the summary names any that remain. The
+  review also asks for speeds a person can follow.
+- **A generated acceptance test that uses mocks is asked for again** instead of
+  leaving the run without one, and a run that fails only for want of
+  independent evidence says so.
 - **Starting again no longer trusts notes about the build that was removed.**
   The planner took its files for existing ones, and could report an empty
   project as finished.

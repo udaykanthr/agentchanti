@@ -885,6 +885,9 @@ def _run_task_impl(
         acceptance_cmds=_acceptance_cmds)
     if _acceptance_repaired:
         _evidence = _dc_replace(_evidence, repaired=_acceptance_repaired)
+    from .orchestrator.checklist import unfinished_features
+    if unfinished_features():
+        _evidence = _dc_replace(_evidence, unfinished=unfinished_features())
     log.info(_evidence.log_line())
     if (pipeline_success and not _evidence.independent
             and getattr(cfg, "REQUIRE_INDEPENDENT_EVIDENCE", False)):

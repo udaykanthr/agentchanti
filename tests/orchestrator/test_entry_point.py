@@ -67,6 +67,15 @@ def test_items_numbered_with_a_colon_are_read():
     assert sorted(checklist.parse(text)["features"]) == [1, 2, 3]
 
 
+@pytest.mark.parametrize("mark", ["- ", "* ", "• ", "", "**1** "])
+def test_items_without_numbers_are_read(mark):
+    text = SPEC
+    for n in "123":
+        text = text.replace(f"\n{n}. ", "\n" + mark)
+    found = checklist.parse(text)["features"]
+    assert sorted(found) == [1, 2, 3] and "picks a speed" in found[2]
+
+
 @pytest.mark.parametrize("first", [
     "I can't tell what is in the project. Could you tell me?",
     SPEC.replace("INTERFACE: main.py; game.py",
@@ -187,3 +196,65 @@ def test_a_contract_that_hung_gets_less_time(project):
     seed._run_contract(hangs, ".")
     seed.reset_contract_repairs()
     assert limits == [180, 60, 180]
+
+
+# ── Starting it ──────────────────────────────────────────────────────────
+
+# A stand-in toolkit, so the tests need no display.
+CLOSES = "import arcade\n\ndef start():\n    pass\n\nif __name__ == '__main__':\n    start()\n"
+STAYS = CLOSES.replace("    pass", "    import time; time.sleep(30)")
+
+
+@pytest.mark.parametrize("source,toolkit,said", [
+    (CLOSES, True, "closes by itself"),
+    (STAYS, True, ""),
+    (GAME, False, ""),                                  # a tool may finish
+    ("from nowhere_game import G\nG()\n", False, "No module named"),
+])
+def test_what_starting_it_shows(project, source, toolkit, said):
+    if toolkit:
+        (project / "arcade.py").write_text("")
+    (project / "main.py").write_text(source)
+    found = smoke_test.launch_problem(Executor(), ".", "main.py")
+    assert (said in found) if said else found == ""
+
+
+def test_a_crash_goes_back_to_the_model_that_built_it(project):
+    steps = propose(FakeLLM(NAMED))[0]
+    (ok, _), llm = build(
+        project, write("check.py", OK),
+        write("main.py", "from snake_game import G\nG()\n", "2"), "done",
+        "1. main.py\n2. main.py\n3. main.py",
+        write("snake_game.py", "def G(): print('hi')\n", "3"), "done",
+        steps=steps)
+    assert ok and not llm.replies
+    assert "No module named 'snake_game'" in str(llm.seen[4][0][-1].content)
+
+
+def test_a_class_nothing_starts_is_unfinished():
+    source = "class Game:\n    def run(self):\n        pass\n"
+    assert ep.unfinished_entry({"src/main.py": source}) == "src/main.py"
+    assert ep.unfinished_entry({"src/main.py": source.replace(
+        "run(self)", "run(self, screen)")}) == ""
+
+
+def test_a_launch_no_edit_can_fix_gets_one_repair_with_tools(
+        project, monkeypatch):
+    launches = iter([(False, "Traceback\nModuleNotFoundError: No module "
+                             "named 'game'"), (True, smoke_test._RUNNING)])
+    monkeypatch.setattr(smoke_test, "_attempt_fix", lambda *a, **kw: [])
+    monkeypatch.setattr(smoke_test, "_dependency_named_by", lambda *a: None)
+    memory = FileMemory()
+    memory.update({"main.py": GAME})
+    calls = []
+    monkeypatch.setattr(
+        "agentchanti.orchestrator.agent_loop.run_recovery_loop",
+        lambda *a, **kw: calls.append(kw) or (True, ""))
+    monkeypatch.setattr(
+        "agentchanti.orchestrator.agent_loop.agent_loop_enabled",
+        lambda *a: True)
+    monkeypatch.setattr(smoke_test, "_launch", lambda ex, cmd: next(launches))
+    ok, _ = smoke_test.run_smoke_verification(
+        memory, Executor(), SimpleNamespace(llm_client=object()), None,
+        "make a game", "python")
+    assert ok and len(calls) == 1

@@ -82,10 +82,9 @@ def entry_problem(root: str, entry: str) -> str:
     return ""
 
 
-def find_started(root: str) -> str:
-    """A file with a `__main__` guard, when the promised one is not used."""
+def python_files(root: str) -> dict:
+    """{path: source} of the project's Python files, from disk."""
     from ..snapshot import _candidates
-    from .smoke_test import find_python_entrypoint
     files = {}
     for name in _candidates(root)[0]:
         if name.endswith(".py"):
@@ -94,7 +93,25 @@ def find_started(root: str) -> str:
                     files[name.replace("\\", "/")] = fh.read()
             except (OSError, UnicodeDecodeError):
                 continue
-    return find_python_entrypoint(files) or ""
+    return files
+
+
+def find_started(root: str) -> str:
+    """A file with a `__main__` guard, when the promised one is not used."""
+    from .smoke_test import find_python_entrypoint
+    return find_python_entrypoint(python_files(root)) or ""
+
+
+_WINDOW_RE = re.compile(
+    r"^\s*(?:import|from)\s+(?:pygame|tkinter|PyQt\d|PySide\d|arcade|pyglet"
+    r"|kivy|wx|ursina|panda3d|direct)\b", re.MULTILINE)
+
+
+def opens_a_window(files: dict) -> bool:
+    """Whether the program, not only its tests, uses a window toolkit."""
+    from .pipeline import _is_test_file
+    return any(_WINDOW_RE.search(str(source)) for path, source in files.items()
+               if path.endswith(".py") and not _is_test_file(path))
 
 
 def unfinished_entry(files: dict) -> str:
@@ -117,6 +134,11 @@ def unfinished_entry(files: dict) -> str:
         starts = [n.name for n in defs if not isinstance(n, ast.ClassDef)
                   and _STARTER_RE.match(n.name)
                   and len(n.args.args) <= len(n.args.defaults)]
+        # Or a `Game` with a `run()` that nothing calls.
+        starts += [m.name for n in defs if isinstance(n, ast.ClassDef)
+                   for m in n.body if isinstance(m, ast.FunctionDef)
+                   and _STARTER_RE.match(m.name)
+                   and len(m.args.args) <= len(m.args.defaults) + 1]
         if any(re.search(rf"\bmain:{s}\b", project) for s in starts):
             continue                         # started by a console script
         if not defs or starts:

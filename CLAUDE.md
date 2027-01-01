@@ -159,6 +159,13 @@ the other a `run()` nothing calls.
 - **Without a promise** only a `main.py` or `__main__.py` this run wrote
   counts, and only an empty one fails the run. A `main.py` of functions may be
   a library.
+- **The entry is started inside the build's fix rounds** (`launch_problem`).
+  Measured the same day: `main.py` imported a module nobody wrote, the launch
+  check's one-shot fix may only edit files it is shown, and the build was
+  thrown away. That check now also gets one repair with tools.
+- **Exit 0 is not a launch for a window program.** `start()` opened the window
+  and returned, `run()` was never called, and it was logged as launched. A
+  build that promised an entry file must still be running after 3 seconds.
 - **The checklist is asked for twice** (`_complaint`): when it cannot be read,
   and when a file and a folder claim one module name. 1 of 12 sampled replies
   was refused only for numbering its items `1:`, which is now read.
@@ -166,6 +173,21 @@ the other a `run()` nothing calls.
   to the later suite runs first, and a `pytest -q` CHECK still collected it: a
   build whose own test passed was set aside over an impossible scenario.
   `_says_nothing` asks the same about any check that collected it.
+
+### A Review That Admits What Is Missing (checklist.py `_unfinished`)
+
+Measured 2027-01-02, the same prompt: the review read "9. full-screen toggle &
+speed slider (not implemented yet)", "10. restart button not implemented" and
+"sound effects (placeholder)". It was logged and the run reported done. About
+half of 23 small-model builds say something like it. The review now asks for
+MISSING, `_UNFINISHED_RE` also reads the wordings seen, and those items go back
+as an explicit order to build them, twice at most. What remains is in
+`Evidence.unfinished` and changes the headline, not the exit code: most such
+items are extras the model proposed itself. Only an item's own line counts.
+
+The same game moved 60 squares a second, because "10 frames per move" was
+compared with milliseconds. Every test passed and it launched. Nothing here
+measures that; the review prompt asks for speeds in real time.
 
 ### A Name The User's Tests Use (orchestrator/tested_names.py)
 

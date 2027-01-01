@@ -158,6 +158,29 @@ def _launch(executor, cmd: str) -> tuple[bool, str]:
     return ok, out or ""
 
 
+_RUNNING = "[Background process started]"     # what the executor answers
+
+
+def launch_problem(executor, root: str, entry: str) -> str:
+    """What goes wrong when the program is started, or "".
+
+    Measured 2027-01-02: a game whose `start()` opened the window and returned
+    closed at once with exit code 0, and was logged as launched.
+    """
+    from .entry_point import opens_a_window, python_files
+    files = python_files(root)
+    cmd = build_run_command(entry)
+    ok, out = _launch(executor, cmd)
+    if ok and _RUNNING not in out and opens_a_window(files):
+        return (f"`{cmd}` opens a window program that closes by itself at once "
+                f"with no error, so a user never sees it. Its main loop is "
+                f"never entered, or ends immediately.\n{out[-800:]}")
+    if (ok or _is_headless_failure(out)
+            or _is_cli_awaiting_arguments(out, entry, files)):
+        return ""
+    return f"`{cmd}` crashes when it is started:\n{out[-2000:]}"
+
+
 # A launch crash that names a package the project environment lacks is an
 # ENVIRONMENT finding, and the fix loop below cannot see that: the only
 # repair it has is an edit, so the only repair it makes is an edit.
@@ -1081,6 +1104,27 @@ def _verify_style_coupling(memory, executor, coder, display, task,
     return True, ""      # advisory outcome — never fails an otherwise green run
 
 
+def _repair_launch(out: str, cmd: str, memory, executor, coder, display,
+                   task: str, language, cfg) -> bool:
+    """One bounded repair with tools. Whether it ran, not whether it worked."""
+    from .agent_loop import (
+        agent_loop_enabled, build_step_tools, run_recovery_loop)
+    llm_client = getattr(coder, "llm_client", None)
+    if not agent_loop_enabled(cfg, llm_client):
+        return False
+    run_recovery_loop(
+        llm_client, build_step_tools(executor, memory, project_root="."),
+        step_text=(f"Make the program start and stay open when a user runs "
+                   f"`{cmd}`. Keep every feature: do not remove or disable "
+                   "anything to get rid of the error."),
+        task=task, error_info=out[-3000:],
+        display=_status_only(display, "Launch"),
+        step_idx=0, language=language,
+        max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
+        escalation_client=getattr(coder, "escalation_client", None))
+    return True
+
+
 def _make_it_start(memory, executor, coder, display, task: str,
                    language, cfg) -> tuple[str, str]:
     """(entry file, "") once the program can be started, (_, why) if not.
@@ -1183,9 +1227,18 @@ def run_smoke_verification(
     prev_out = ""
     prev_fixed: list[str] = []
     attempt = 0
+    looped = False
     env_repairs: list[str] = []
+    from .checklist import promised_entry
+    from .entry_point import opens_a_window
     while True:
         ok, out = _launch(executor, cmd)
+        if (ok and _RUNNING not in out and promised_entry()
+                and opens_a_window(memory_files)):
+            ok = False
+            out += ("\nThe window program closed by itself at once with exit "
+                    "code 0. Its main loop is never entered, or ends "
+                    "immediately.")
         if ok:
             _logger.info("[SmokeTest] App launched successfully (%s)", entry)
             return True, ""
@@ -1241,6 +1294,15 @@ def run_smoke_verification(
         _REPAIRS_APPLIED.add("launch")
         fixed = _attempt_fix(out, cmd, memory, executor, coder, entry,
                              stuck_note=stuck_note)
+        if not fixed and not looped:
+            # That fix may only change the files it was shown. Measured
+            # 2027-01-02: `main.py` imported a module nobody wrote, no reply
+            # could be applied, and the whole build was thrown away.
+            looped = True
+            if _repair_launch(out, cmd, memory, executor, coder, display,
+                              task, language, cfg):
+                memory_files = memory.all_files()
+                fixed = [entry]
         if not fixed:
             break
         prev_fixed = fixed

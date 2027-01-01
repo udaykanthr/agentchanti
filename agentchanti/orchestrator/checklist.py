@@ -84,8 +84,38 @@ _REVIEW = (
     "Now go through FEATURES items {items}. For each one, find where the "
     "running program does it and how the user reaches it, starting from "
     "launch. Build or connect anything missing or unreachable, and check that "
-    "text fits inside the window or page. Then reply with one line per item: "
-    "number, file and function, how the user reaches it.")
+    "text fits inside the window or page. Work out every speed and delay in "
+    "real time: a person must be able to follow it and react. Then reply with "
+    "one line per item: number, file and function, how the user reaches it. "
+    "Start an item's text with MISSING if any part of it is not built yet.")
+
+COMPLETE_ROUNDS = 2
+_COMPLETE = (
+    "These items are agreed but, by your own account, not finished:\n{items}\n\n"
+    "Build them now, completely, and connect them to the running program. "
+    "Generate any sound or image they need in code rather than relying on a "
+    "file that is not there. Keep the tests passing. Then reply with one line "
+    "for each of these items, as before.")
+# What reviews said of features that were not there, over 23 small-model
+# builds. Only ever costs a turn when it is wrong.
+_UNFINISHED_RE = re.compile(
+    r"\bMISSING\b|(?i:\(missing\)|\bplaceholder|\bno[- \u2011]op\b|\bunimplemented\b"
+    r"|\bunreachable\b|\b(?:presently|currently) (?:missing|omitted)\b"
+    r"|\bare missing\b|\bnot presented\b"
+    r"|\b(?:could|can|would need to|needs to) be added\b"
+    r"|\bnot (?:\w+ ){0,2}(?:implemented|wired|built|supported|connected)\b)")
+
+
+def _unfinished(review: str, items) -> dict:
+    """{item number: what the review says} for items it calls unfinished."""
+    found = {}
+    for line in (review or "").splitlines():
+        line = line.strip()
+        number = re.match(r"\W*(\d+)\b", line)
+        if (number and int(number.group(1)) in items
+                and _UNFINISHED_RE.search(line)):
+            found[int(number.group(1))] = line[:300]
+    return found
 
 
 # ── State for one run ────────────────────────────────────────────────────
@@ -103,6 +133,7 @@ class _Run:
         self.contract_digest = ""
         self.protected: set = set()
         self.entry = ""                # the file that starts the program
+        self.unfinished: dict = {}     # agreed features never completed
         self.silent_check = ""         # a failed check that ran no test
         self.memory: dict = {}         # files of learned notes, as they were
         self.only_unverified = False   # nothing failed, nothing confirmed it
@@ -126,6 +157,17 @@ def active() -> bool:
 def promised_entry() -> str:
     """The entry file this run agreed to build, or ""."""
     return _run.entry if _run is not None else ""
+
+
+def unfinished_features() -> tuple:
+    """Agreed features the model itself still calls unfinished."""
+    return tuple(f"{n}. {text}" for n, text in
+                 sorted(_run.unfinished.items())) if _run is not None else ()
+
+
+def kept_unverified() -> bool:
+    """Whether the run failed only for want of independent evidence."""
+    return _run is not None and _run.only_unverified
 
 
 # ── Checklist ────────────────────────────────────────────────────────────
@@ -193,6 +235,10 @@ def parse(text: str) -> "dict | None":
     parts = _sections(text)
     features = {int(n): line.strip() for n, line in
                 _ITEM_RE.findall(parts.get("FEATURES", ""))}
+    if not features:                     # bulleted, or one plain line each
+        lines = [re.sub(r"^[\s*•–-]+", "", line).strip()
+                 for line in parts.get("FEATURES", "").splitlines()]
+        features = dict(enumerate(filter(None, lines), 1))
     if not features or not parts.get("INTERFACE"):
         return None
     named = re.match(r"[A-Za-z+#]+", parts.get("LANGUAGE", "").strip("`* "))
@@ -321,6 +367,7 @@ def propose(task: str, llm_client, *, new_project: bool,
     if found is None:
         log.warning("[Checklist] the reply was not a usable checklist "
                     "(%d chars) — planning as usual", len(text))
+        log.debug("[Checklist] the reply:\n%s", text)
         return None
 
     from ..snapshot import _candidates
@@ -350,6 +397,8 @@ def propose(task: str, llm_client, *, new_project: bool,
             depends_on=[f"{i}.1"] if i else [],
             verify_cmd=check,
             checklist={"spec": found["spec"], "items": items, "stage": i + 1,
+                       "features": {str(n): found["features"][n]
+                                    for n in items},
                        "stages": total, "new_project": new_project}))
     log.info("[Checklist] %d feature(s) in %d stage(s), check: %s\n%s",
              len(found["features"]), total, check, found["spec"])
@@ -546,8 +595,29 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                       "The build wrote no files and ran no commands.")
     messages.append(Message(role="user", content=_REVIEW.format(
         items=", ".join(str(n) for n in info["items"]))))
-    log.info("[Checklist] step %d review:\n%s", step_idx + 1,
-             talk(REVIEW_TURNS, "Reviewing"))
+    review = talk(REVIEW_TURNS, "Reviewing")
+    log.info("[Checklist] step %d review:\n%s", step_idx + 1, review)
+    # Measured 2027-01-02: a review said that sound was a placeholder and the
+    # settings and restart were "not implemented", and the run finished.
+    left = _unfinished(review, info["items"])
+    for _ in range(COMPLETE_ROUNDS):
+        if not left:
+            break
+        log.info("[Checklist] step %d: %d item(s) not finished, sent back: %s",
+                 step_idx + 1, len(left), sorted(left))
+        messages.append(Message(role="user", content=_COMPLETE.format(
+            items="\n".join(left.values()))))
+        review = talk(BUILD_TURNS // 2, "Completing")
+        log.info("[Checklist] step %d review:\n%s", step_idx + 1, review)
+        if review:                       # cut short: still not confirmed
+            left = _unfinished(review, left)
+    if left:
+        log.warning("[Checklist] step %d: still not finished: %s",
+                    step_idx + 1, " | ".join(left.values()))
+        if _run is not None:
+            _run.unfinished.update(
+                {n: info.get("features", {}).get(str(n), left[n])
+                 for n in left})
 
     last = info["stage"] == info["stages"]
     check, contract = "", ""
@@ -579,6 +649,15 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
             if promised and _run is not None:
                 _run.entry = promised    # it is there, under another name
                 problems.pop()
+                missing = ""
+        if last and promised_entry() and not missing:
+            # Here rather than only at the end: the model that wrote it still
+            # has the whole build in front of it.
+            from .smoke_test import launch_problem
+            broken = launch_problem(executor, root, promised_entry())
+            if broken:
+                problems.append(f"{broken}\nFix it so that it starts and "
+                                "stays usable, without removing a feature.")
         contract = _contract_problem(executor, root) if last else ""
         if contract:
             problems.append(

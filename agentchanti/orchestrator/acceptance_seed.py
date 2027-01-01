@@ -1855,7 +1855,12 @@ def seed_acceptance_tests(task: str, root: str, llm_client,
             f"YOUR PREVIOUS REPLY COULD NOT BE USED: {_why[-1]}. Reply with "
             f"one complete Python file containing a TestCase class."
             if _why else ""))
-        if src is not None:
+        # Asked again too. Measured 2027-01-02: one reply imported `mock`, and
+        # a working build ended with nothing independent to verify it.
+        if src is not None and mocking_reason(src):
+            _why.append(f"it uses `{mocking_reason(src)}`, and a test may not "
+                        "replace any part of the program")
+        elif src is not None:
             break
         if _attempt < _REPAIR_ATTEMPTS:
             log.info("[AcceptanceSeed] no usable contract from attempt %d/%d "
