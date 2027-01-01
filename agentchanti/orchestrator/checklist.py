@@ -60,7 +60,7 @@ LANGUAGE: the programming language, in one word.
 FEATURES: numbered items, one line each, saying what the user sees or does. First everything the request asks for, keeping its exact numbers and names. {extras}
 INTERFACE: the entry file, and for the core logic (usable without a display or a server) the file, class or function, arguments, methods and attributes with exact names, types and behaviour, precise enough for someone else to write tests from.
 STAGES: one line per stage, as "1: items 1-6". Use a single stage unless there are more than 12 items or several separate parts such as a server and a web page. Each stage must work and be testable by itself.
-CHECK: one shell command that builds the project if it has a build and runs every one of its own tests, including those later stages add: name their folder or a pattern such as tests/*.test.js, not single files. It must exit 0 only when they pass. If the request names a test command, use exactly that one; otherwise the framework's own, if it has one. It starts in the current folder, so begin with `cd <folder> &&` if the project is built inside another. Dependencies are already installed when it runs."""
+CHECK: one shell command that builds the project if it has a build and runs every one of its own tests, including those later stages add: name their folder or a pattern such as tests/*.test.js, not single files. It must exit 0 only when they pass. If the request names a test command, use exactly that one; otherwise the framework's own, if it has one. It starts in the current folder, so begin with `cd <folder> &&` if the project is built inside another. Dependencies are already installed when it runs. It must not start the app, and only the command goes on this line."""
 
 _EXTRAS_NEW = (
     "Then what makes this kind of product feel polished, at least one item "
@@ -100,7 +100,7 @@ class _Run:
         self.contract_dir = ""
         self.contract_digest = ""
         self.protected: set = set()
-        self.empty_check = ""          # a check that ran no tests at all
+        self.silent_check = ""         # a failed check that ran no test
         self.only_unverified = False   # nothing failed, nothing confirmed it
 
 
@@ -171,7 +171,9 @@ def _stages(text: str, items: list) -> list:
 
 def _command(text: str) -> "str | None":
     for line in (text or "").splitlines():
-        line = line.strip().strip("`").strip()
+        # "`pytest` in the project root" is a command and a remark.
+        quoted = re.search(r"(?<!`)`([^`]+)`(?!`)", line)
+        line = (quoted.group(1) if quoted else line).strip().strip("`").strip()
         if line and not line.lower().startswith(("bash", "sh", "powershell")):
             return line
     return None
@@ -193,6 +195,29 @@ def parse(text: str) -> "dict | None":
         "language": _LANGUAGE_NAMES.get(language, language),
         "spec": text.strip(),
     }
+
+
+_AND_RE = re.compile(r'&&(?=(?:[^"]*"[^"]*")*[^"]*$)')
+# A shell condition on the exit status `&&` already passes on, a message, or
+# the app itself. A game never exits, so a check that starts it times out:
+# measured 2027-01-02, the model then made the game quit when not in a
+# terminal.
+_NOT_A_CHECK_RE = re.compile(
+    r"^(?:if\s*\[|echo\b"
+    r"|(?:python3?|py)\s+(?!\S*(?:manage|test|check|build|setup|verify))"
+    r"\S+\.py$)", re.I)
+
+
+def _only_checks(cmd: "str | None", task: str) -> "str | None":
+    """*cmd* without the parts that check nothing, unless the user wrote it."""
+    if not cmd or cmd in task:
+        return cmd
+    parts = [p.strip() for p in _AND_RE.split(cmd)]
+    kept = [p for p in parts if not _NOT_A_CHECK_RE.match(p)]
+    if len(kept) == len(parts) or all(p.startswith("cd ") for p in kept):
+        return cmd
+    log.info("[Checklist] check shortened from: %s", cmd)
+    return " && ".join(kept)
 
 
 def _usable_check(cmd: "str | None", language: "str | None") -> "str | None":
@@ -269,7 +294,7 @@ def propose(task: str, llm_client, *, new_project: bool,
     _run.files_before = set(_candidates(root)[0])
     _run.snapshot = snapshot or ""
     total = len(found["stages"])
-    check = _usable_check(found["check"], found["language"] or language)
+    check = _usable_check(_only_checks(found["check"], task), found["language"] or language)
     steps = []
     for i, items in enumerate(found["stages"]):
         wanted = "\n".join(f"  {n}. {found['features'][n]}" for n in items)
@@ -427,6 +452,7 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                              _record_loop_run, _verify_call, verify_passed)
     from .uncollected_tests import ran_no_tests, written_tests
     from .acceptance_seed import SEED_BASENAME
+    from .evidence import ran_some_tests
     from .gate_directory import in_project_folder
     info = plan_step.checklist
     tools.protect_acceptance_files(
@@ -513,7 +539,8 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
         messages.append(Message(role="user", content="\n\n".join(problems)))
         talk(FIX_TURNS, "Fixing")
     if _run is not None:
-        _run.empty_check = plan_step.verify_cmd if ran_no_tests(check) else ""
+        _run.silent_check = (plan_step.verify_cmd if check
+                             and not ran_some_tests(check) else "")
     if check and ran_no_tests(check) and written_tests(root):
         return finish("gate-stalled", False, (
             f"{GATE_STALLED_MARKER} the build's check finds none of the tests "
@@ -540,17 +567,21 @@ _NO_TESTS = (
 
 
 def _run_the_tests(plan_step, result: str, tools, root: str) -> str:
-    """*result*, or that of a check which does run the tests.
+    """*result*, or that of a check which runs the project's own tests.
 
-    Adopted even when it fails: a check that runs the tests and fails says
-    more than one that runs none.
+    Asked when a failed check ran none of them, or also collected the
+    generated contract, which may not fail a build. Adopted even when it
+    fails: that says more than a check that ran nothing.
     """
-    from .agent_loop import _verify_call
+    from .acceptance_seed import SEED_BASENAME
+    from .agent_loop import _verify_call, verify_passed
     from .evidence import ran_some_tests
     from .gate_integrity import record_gate_repair
     from .uncollected_tests import (collecting_commands, ran_no_tests,
                                     written_tests)
-    if not ran_no_tests(result):
+    if verify_passed(result) or (
+            ran_some_tests(result) and not ran_no_tests(result)
+            and SEED_BASENAME[:-3] not in result):
         return result
     for reason, cmd in collecting_commands(
             plan_step.verify_cmd, written_tests(root), root):
@@ -597,21 +628,35 @@ def should_fall_back() -> bool:
         log.warning("[Checklist] keeping the build: it passed its own "
                     "checks, and only independent evidence is missing")
         return False
-    if _run.empty_check and _still_runs_no_tests(_run.empty_check):
+    if _run.silent_check and _says_nothing(_run.silent_check):
         log.warning("[Checklist] keeping the build: its check ran no tests, "
                     "so nothing showed the build to be wrong. It is NOT "
-                    "verified. Check: %s", _run.empty_check)
+                    "verified. Check: %s", _run.silent_check)
         return False
     return True
 
 
-def _still_runs_no_tests(cmd: str) -> bool:
-    """Asked again, because recovery may have fixed it since."""
+def _says_nothing(cmd: str) -> bool:
+    """Whether *cmd* finds no tests, or never gets to tests that pass.
+
+    Asked again, because recovery may have fixed the check or the tests.
+    """
     from ..agent_tools import _no_tests_collected
     from ..executor import Executor
+    from .evidence import ran_some_tests
+    from .uncollected_tests import collecting_commands, written_tests
     executor = Executor()
     _, output = executor.run_command(cmd, timeout=180)
-    return _no_tests_collected(cmd, executor.last_exit_code, output)
+    if _no_tests_collected(cmd, executor.last_exit_code, output):
+        return True
+    if ran_some_tests(output):
+        return False
+    for _, other in collecting_commands("python -m unittest",
+                                        written_tests(".")):
+        ok, output = executor.run_command(other, timeout=180)
+        if ok and ran_some_tests(output):
+            return True
+    return False
 
 
 def set_aside_notice() -> str:

@@ -116,6 +116,14 @@ set aside, and the planner shipped a game whose START button runs one frame.
   collect, the step carries `GATE_STALLED_MARKER` and the run goes on
   unverified. "Ran 0 tests" used to count as reaching the code, so the stall
   rule never fired; `misses_tests` corrects that.
+- **The check is cleaned before use** (`_command`, `_only_checks`). Three
+  more runs of the prompt on 2027-01-02: one check had a remark after the
+  closing backtick, one ended in `&& if [ "$?" -eq 0 ]; ...` and never
+  started, and one ended in `&& python main.py`. The model made that game quit
+  whenever it is not in a terminal. Nothing is removed from a command the user
+  wrote. `_run_the_tests` also replaces a failing check that collected the
+  seeded contract, and `_says_nothing` runs the project's own tests before a
+  build whose check never ran one is discarded.
 - **Missing evidence is not a failed build** (`only_unverified`). Measured
   2027-01-02 on the same prompt: a build wrote no tests, and the escalated
   model satisfied the empty check with `move test_acceptance_contract.py

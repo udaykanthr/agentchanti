@@ -14,6 +14,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   kept and reported as not verified. If a build is replaced, the end of the
   run says where the first one is. A build that passed its checks and only
   lacks independent evidence is kept too.
+- **A build's check holds only the check.** A remark after the command, Linux
+  shell syntax, or starting the app made it fail or time out whatever was
+  built. The generated acceptance test can no longer fail it either.
 - **The generated acceptance test is put back if the build moves or edits
   it.** In new projects this never worked, so the evidence was lost.
 - **Single quotes work in commands on Windows.** `-p '*test.py'` matched no

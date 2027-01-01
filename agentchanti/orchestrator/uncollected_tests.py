@@ -20,7 +20,7 @@ from ..paths import norm_rel_path
 
 _RUNNER_RE = re.compile(
     r"^(?P<cd>\s*cd\s+(?:/d\s+)?(?P<dir>\"[^\"]+\"|[^\s&\"]+)\s*&&\s*)?"
-    r"(?P<py>(?:\"[^\"]+\"|[^\s&|;\"]+)\s+-m\s+)(?:unittest|pytest)\b"
+    r"(?:(?P<py>(?:\"[^\"]+\"|[^\s&|;\"]+)\s+-m\s+)(?:unittest|pytest)|pytest)\b"
     r"[^&|;<>]*$", re.IGNORECASE)
 
 
@@ -75,7 +75,7 @@ def collecting_commands(cmd: "str | None", tests: list,
         if not all(t.startswith(base + "/") for t in tests):
             return []
         tests = [t[len(base) + 1:] for t in tests]
-    prefix = (match["cd"] or "") + match["py"]
+    prefix = (match["cd"] or "") + (match["py"] or "python -m ")
     tops = {posixpath.dirname(t) for t in tests}
     folder = posixpath.commonpath(tests) if len(tests) > 1 else tops.pop()
     if folder in tests:

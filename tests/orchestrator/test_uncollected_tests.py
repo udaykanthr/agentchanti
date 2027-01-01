@@ -259,3 +259,64 @@ def test_a_build_without_tests_is_told_to_write_them(project):
     _, (_, info) = build(llm, MISSES)
     assert "has no tests yet" in info
     assert any("has no tests yet" in str(m.content) for m in llm.seen[-1])
+
+
+# ── Checks that hold more than a check ───────────────────────────────────
+
+@pytest.mark.parametrize("text, expected", [
+    ("`pytest` in repository root (no additional frameworks needed).", "pytest"),
+    ("Run `npm test`", "npm test"),
+    ("```bash\ncargo test\n```", "cargo test"),
+    ("python -m unittest", "python -m unittest"),
+])
+def test_a_remark_is_not_part_of_the_command(text, expected):
+    assert checklist._command(text) == expected
+
+
+@pytest.mark.parametrize("cmd, expected", [
+    ('pytest -q && if [ "$?" -eq 0 ]; then echo "All tests passed"; fi',
+     "pytest -q"),
+    ('python -m unittest discover -s tests -p "*.py" && python main.py',
+     'python -m unittest discover -s tests -p "*.py"'),
+    ("cd app && npm run build && npm test && echo ok",
+     "cd app && npm run build && npm test"),
+    ("cd site && python manage.py test", None),
+    ("python run_tests.py && python -m unittest", None),
+    ("python main.py", None),
+    ("cd app && python main.py", None),
+    ("python main.py --self-test && python -m unittest", None),
+    ('python -c "print(1 && 2)" && npm test', None),
+])
+def test_only_the_parts_that_check_something_are_kept(cmd, expected):
+    assert checklist._only_checks(cmd, "a game") == (expected or cmd)
+
+
+def test_a_command_the_user_wrote_is_left_alone():
+    cmd = "python -m unittest && python main.py"
+    assert checklist._only_checks(cmd, f"Build x. Test with {cmd}") == cmd
+
+
+def test_bare_pytest_runs_from_the_project_folder():
+    """It does not put the folder on the path, so imports failed."""
+    assert all(c.startswith("python -m ") for _, c in
+               collecting_commands("pytest -q", ["tests/test_a.py"]))
+
+
+@pytest.mark.parametrize("check", ["python -m unittest", "pytest"])
+def test_the_contract_cannot_fail_the_check(project, check):
+    from agentchanti.orchestrator import acceptance_seed as seed
+    (project / "tests" / "__init__.py").write_text("")
+    (project / seed.SEED_BASENAME).write_text(
+        "# agentchanti:acceptance-seed task=a body=b\n" + UNIT.format(2))
+    llm = FakeLLM(write("tests/test_game.py", UNIT.format(1)), "built", "ok")
+    step, (ok, info) = build(llm, check)
+    assert ok, info
+    assert "tests" in step.verify_cmd
+
+
+@pytest.mark.parametrize("expected, discard", [(1, False), (2, True)])
+def test_a_broken_check_is_settled_by_the_tests(project, expected, discard):
+    checklist._run = checklist._Run()
+    checklist._run.silent_check = "no_such_tool_xyz --all"
+    (project / "tests" / "test_game.py").write_text(UNIT.format(expected))
+    assert checklist.should_fall_back() is discard
