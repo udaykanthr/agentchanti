@@ -32,6 +32,12 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **Undoing a run and trying again really tries again.** `--restore` put the
+  files back but kept the saved progress, so the next run skipped the step
+  that made the change and reported success. Restoring now clears it, and a
+  resumed run redoes a step whose work is no longer in the project.
+- **Saved progress is used only for the request it came from.** With `--auto`,
+  a new request after a failed run could continue the old one.
 - **A small change no longer breaks a name your tests use.** A plan could
   rename something nobody asked it to, demand the old name be gone, and then
   undo the step that repaired your tests. The name is now kept.

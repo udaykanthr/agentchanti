@@ -30,7 +30,8 @@ from ..language import (
 )
 from ..project_scanner import scan_project, format_scan_for_planner, collect_source_files
 from ..checkpoint import (
-    save_checkpoint, load_checkpoint, clear_checkpoint,
+    save_checkpoint, load_checkpoint, clear_checkpoint, same_request,
+    first_undone_step, refresh_files, DEFAULT_CHECKPOINT_FILE,
 )
 from .. import git_utils
 from ..knowledge import KnowledgeBase
@@ -946,6 +947,13 @@ def _main_impl():
         ok, detail = restore_snapshot(".")
         verb = "Restored" if ok else "Could not restore"
         print("\n  " + verb + ": " + detail)
+        if ok:
+            # Saved progress describes the files just replaced. Resuming it
+            # would skip steps whose work is no longer there.
+            try:
+                clear_checkpoint(Config.load(args.config).CHECKPOINT_FILE)
+            except Exception:
+                clear_checkpoint(DEFAULT_CHECKPOINT_FILE)
         # External state too, for any server that declared how. Still no
         # provider and no API key: starting a configured MCP server needs
         # neither, and someone reaching for an undo must not be asked for
@@ -1332,9 +1340,15 @@ def _main_impl():
     checkpoint_state = None
     step_results: dict[int, str] = {}
     start_from = 0
+    _user_request = args.task       # planning adds its own analysis to args.task
 
     if not args.fresh:
         checkpoint_state = load_checkpoint(checkpoint_file)
+        if (checkpoint_state and not args.resume
+                and not same_request(checkpoint_state, args.task)):
+            log.info("[Resume] the saved progress is for another request, "
+                     "so this one starts fresh")
+            checkpoint_state = None
         if checkpoint_state:
             if args.resume or args.auto:
                 resuming = True
@@ -1357,7 +1371,8 @@ def _main_impl():
         _mcp_bridge.attach_to(memory, cfg)
         if kb_runtime_watcher is not None:
             memory.watcher_created_files = kb_runtime_watcher.created_files
-        memory.update(checkpoint_state.get("file_memory", {}))
+        _saved_files = checkpoint_state.get("file_memory", {})
+        memory.update(refresh_files(_saved_files))
         steps = checkpoint_state["steps"]
         step_results = checkpoint_state.get("step_results", {})
         start_from = checkpoint_state.get("completed_step", -1) + 1
@@ -1408,6 +1423,17 @@ def _main_impl():
                     "this platform: %s — gate: %s",
                     _ps.id, _why, _ps.verify_cmd)
 
+        _undone = first_undone_step(
+            plan_steps_parsed, start_from, _saved_files,
+            lambda cmd: executor.run_command(cmd, timeout=300)[0])
+        if _undone < start_from:
+            log.warning("[Resume] step %s was completed, but its work is no "
+                        "longer in the project — continuing from it",
+                        plan_steps_parsed[_undone].id)
+            start_from = _undone
+            step_results = {i: r for i, r in step_results.items()
+                            if i < start_from}
+
         language = checkpoint_state.get("language", language)
 
         # Restore intent_spec — the planning phase that normally produces it
@@ -1439,7 +1465,7 @@ def _main_impl():
                 display.start_time = time.monotonic() - ds["elapsed"]
             if "steps" in ds:
                 for i, saved_step in enumerate(ds["steps"]):
-                    if i < len(display.steps):
+                    if i < min(start_from, len(display.steps)):
                         display.steps[i].update(saved_step)
 
         display.render()
@@ -2718,7 +2744,7 @@ def _main_impl():
                 ds = {"elapsed": time.monotonic() - display.start_time, "steps": display.steps}
                 save_checkpoint(checkpoint_file, args.task, steps, idx,
                                 memory.as_dict(), step_results, language,
-                                display_state=ds,
+                                display_state=ds, raw_task=_user_request,
                                 plan_steps=plan_steps_parsed,
                                 project_context=project_context)
 
@@ -2736,7 +2762,7 @@ def _main_impl():
                       "steps": display.steps}
                 save_checkpoint(checkpoint_file, args.task, steps, idx,
                                 memory.as_dict(), step_results, language,
-                                display_state=ds,
+                                display_state=ds, raw_task=_user_request,
                                 plan_steps=plan_steps_parsed,
                                 project_context=project_context)
             else:
@@ -2762,7 +2788,7 @@ def _main_impl():
                     ds = {"elapsed": time.monotonic() - display.start_time, "steps": display.steps}
                     save_checkpoint(checkpoint_file, args.task, steps, idx,
                                     memory.as_dict(), step_results, language,
-                                    display_state=ds,
+                                    display_state=ds, raw_task=_user_request,
                                     plan_steps=plan_steps_parsed,
                                 project_context=project_context)
 
@@ -2826,7 +2852,7 @@ def _main_impl():
             ds = {"elapsed": time.monotonic() - display.start_time, "steps": display.steps}
             save_checkpoint(checkpoint_file, args.task, steps, max_completed,
                             memory.as_dict(), step_results, language,
-                            display_state=ds,
+                            display_state=ds, raw_task=_user_request,
                             plan_steps=plan_steps_parsed)
 
             # Handle failures
@@ -2861,7 +2887,7 @@ def _main_impl():
                     ds = {"elapsed": time.monotonic() - display.start_time, "steps": display.steps}
                     save_checkpoint(checkpoint_file, args.task, steps, idx,
                                     memory.as_dict(), step_results, language,
-                                    display_state=ds,
+                                    display_state=ds, raw_task=_user_request,
                                     plan_steps=plan_steps_parsed,
                                 project_context=project_context)
 

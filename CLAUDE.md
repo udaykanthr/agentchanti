@@ -98,6 +98,18 @@ from an inline Python gate, and the step is told to keep the name. The other
 assertions stay. Left alone when the request mentions the name, or any step
 updates that test. Gates in other languages get only the note.
 
+### Saved Progress Is A Claim About The Files (checkpoint.py)
+
+Measured 2027-01-01: a failed run was undone with `--restore` and the request
+typed again. The resume skipped the step that changes the colour, every test
+passed over the original file, and the run reported success with independent
+evidence, having changed nothing. `--restore` now clears the checkpoint, and
+`first_undone_step` resumes at a completed step whose file is gone, or has
+changed since with its check now red. An edit that keeps the check green is
+the user's. `raw_task` is saved because `task` has the plan's analysis added:
+`--auto` resumed any checkpoint it found, whatever had been asked. An explicit
+`--resume` still does.
+
 ### Language Detection (agentchanti/language.py)
 
 Auto-detects project language by scanning file extensions (`detect_language()`) or parsing task keywords (`detect_language_from_task()`). Maps languages to test frameworks via `TEST_FRAMEWORKS` and `language_backend.get_backend()`. Twelve languages have their own backend and command (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Ruby, C#, PHP, Swift, Kotlin), so the Python fallback now applies only when the language is `None` or genuinely unlisted — **not** to TypeScript, which the earlier note gave as its example. `get_backend` does still resolve no aliases, so `golang`, `rs`, `js` and `c#` fall through to Python; detection emits canonical keys, so this is only reachable by a caller passing an alias.
