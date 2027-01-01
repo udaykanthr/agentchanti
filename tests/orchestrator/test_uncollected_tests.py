@@ -210,3 +210,52 @@ def test_a_check_that_only_proves_the_import_is_weak(cmd):
 ])
 def test_a_check_that_can_fail_is_not(cmd):
     assert shallow_gate_reason(cmd) is None
+
+
+# ── Evidence that went missing ───────────────────────────────────────────
+
+def test_a_moved_contract_is_put_back(project, tmp_path):
+    """`move test_acceptance_contract.py tests\\` lost a run its evidence."""
+    import os
+    from types import SimpleNamespace
+
+    from agentchanti.orchestrator import acceptance_seed as seed
+    written = tmp_path / "contract"
+    written.mkdir()
+    (written / seed.SEED_BASENAME).write_text(UNIT.format(1))
+    checklist._run = checklist._Run()
+    checklist._run.contract = SimpleNamespace(join=lambda: None)
+    checklist._run.contract_dir = str(written)
+    try:
+        assert checklist._install_contract(".") == seed.SEED_BASENAME
+        contract = project / seed.SEED_BASENAME
+        before = contract.read_bytes()
+        contract.rename(project / "tests" / seed.SEED_BASENAME)
+        seed.restore_seeded_contract(os.getcwd())
+        assert contract.read_bytes() == before
+    finally:
+        seed.reset_contract_repairs()
+
+
+def test_a_build_that_only_lacks_evidence_is_kept():
+    checklist._run = checklist._Run()
+    assert checklist.should_fall_back()
+    checklist.only_unverified()
+    assert not checklist.should_fall_back()
+
+
+@pytest.mark.parametrize("module", ["orchestrator/cli.py", "api.py"])
+def test_both_entry_points_say_so(module):
+    """A missing call is the defect, which only the source can show."""
+    import agentchanti
+    from pathlib import Path
+    src = (Path(agentchanti.__file__).parent / module).read_text("utf-8")
+    after = src.split("nothing outside this run's own output verified it")[-1]
+    assert "only_unverified()" in after[:300]
+
+
+def test_a_build_without_tests_is_told_to_write_them(project):
+    llm = FakeLLM(write("game.py", "x = 1\n"), "built", "ok")
+    _, (_, info) = build(llm, MISSES)
+    assert "has no tests yet" in info
+    assert any("has no tests yet" in str(m.content) for m in llm.seen[-1])

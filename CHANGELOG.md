@@ -12,7 +12,10 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   tests.** When a check finds none of the tests that are there, agentchanti
   now uses a command that does find them. If no test ever ran, the build is
   kept and reported as not verified. If a build is replaced, the end of the
-  run says where the first one is.
+  run says where the first one is. A build that passed its checks and only
+  lacks independent evidence is kept too.
+- **The generated acceptance test is put back if the build moves or edits
+  it.** In new projects this never worked, so the evidence was lost.
 - **Single quotes work in commands on Windows.** `-p '*test.py'` matched no
   file, so a check written that way could never pass.
 - **`set NAME=value && ...` no longer adds a space to the value** on Windows,

@@ -116,6 +116,13 @@ set aside, and the planner shipped a game whose START button runs one frame.
   collect, the step carries `GATE_STALLED_MARKER` and the run goes on
   unverified. "Ran 0 tests" used to count as reaching the code, so the stall
   rule never fired; `misses_tests` corrects that.
+- **Missing evidence is not a failed build** (`only_unverified`). Measured
+  2027-01-02 on the same prompt: a build wrote no tests, and the escalated
+  model satisfied the empty check with `move test_acceptance_contract.py
+  tests\`. Everything passed, the evidence was gone, and the build was
+  replaced by a game with no entry point. The run still exits 1. The contract
+  should have been put back: `_SEED_BYTES` was keyed by the path as given, `.`
+  at install and the working directory at restore. It is absolute now.
 - **`hasattr(m, '__name__')` and `callable(<imported name>)` are weak gates.**
   `hasattr(main, 'Game')` and `callable(main.run)` are still accepted.
 

@@ -3370,6 +3370,9 @@ def _main_impl():
             log.error("Pipeline failed: require_independent_evidence is set "
                       "and nothing outside this run's own output verified it")
             pipeline_success = False
+            if _surv_passed is not False:
+                from .checklist import only_unverified
+                only_unverified()
 
     if gate_defect_steps:
         log.warning(

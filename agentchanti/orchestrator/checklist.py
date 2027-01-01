@@ -101,6 +101,7 @@ class _Run:
         self.contract_digest = ""
         self.protected: set = set()
         self.empty_check = ""          # a check that ran no tests at all
+        self.only_unverified = False   # nothing failed, nothing confirmed it
 
 
 _run: "_Run | None" = None
@@ -493,7 +494,8 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                 check = ""
             else:
                 problems.append(f"The project's check fails.\n"
-                                f"{plan_step.verify_cmd}\n{_tail(check)}")
+                                f"{plan_step.verify_cmd}\n{_tail(check)}"
+                                f"{_NO_TESTS if ran_no_tests(check) else ''}")
         contract = _contract_problem(executor, root) if last else ""
         if contract:
             problems.append(
@@ -520,7 +522,7 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
     if check:
         return finish("verify-failed", False, (
             f"The build's check still fails:\n{plan_step.verify_cmd}\n"
-            f"{_tail(check)}"))
+            f"{_tail(check)}{_NO_TESTS if ran_no_tests(check) else ''}"))
     if contract:
         # A test this run generated cannot convict the code by itself. The
         # evidence check reports it at the end, as for any seeded contract.
@@ -529,6 +531,12 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
     if plan_step.verify_cmd:
         setattr(plan_step, "_verified_gate_cmd", plan_step.verify_cmd)
     return finish("verified" if plan_step.verify_cmd else "done", True, "")
+
+
+_NO_TESTS = (
+    "\nIf the project has no tests yet, write them now for its core logic, "
+    "where this command finds them. Do not move or copy "
+    "test_acceptance_contract.py to satisfy it.")
 
 
 def _run_the_tests(plan_step, result: str, tools, root: str) -> str:
@@ -573,11 +581,21 @@ def _contract_problem(executor, root: str) -> str:
 
 # ── Starting again with the planner ──────────────────────────────────────
 
+def only_unverified() -> None:
+    """The run fails for want of independent evidence and nothing else."""
+    if _run is not None:
+        _run.only_unverified = True
+
+
 def should_fall_back() -> bool:
     """Whether a failed run should be repeated with the ordinary planner."""
     from ..llm.base import out_of_credit_notice
     if (_run is None or out_of_credit_notice()
             or not (_run.snapshot or not _run.files_before)):
+        return False
+    if _run.only_unverified:
+        log.warning("[Checklist] keeping the build: it passed its own "
+                    "checks, and only independent evidence is missing")
         return False
     if _run.empty_check and _still_runs_no_tests(_run.empty_check):
         log.warning("[Checklist] keeping the build: its check ran no tests, "

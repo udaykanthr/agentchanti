@@ -2292,6 +2292,8 @@ def reset_contract_repairs() -> None:
 
 # The exact bytes this module last wrote, per path. The header carries a
 # hash, which can say "someone changed this" but cannot put it back.
+# Keyed by absolute path: the checklist installs the contract under "." and
+# the run restores it under the working directory.
 _SEED_BYTES: dict = {}
 
 
@@ -2304,9 +2306,9 @@ def _remember_seed_bytes(path: str) -> None:
     """
     try:
         with open(path, "rb") as fh:
-            _SEED_BYTES[path] = fh.read()
+            _SEED_BYTES[os.path.abspath(path)] = fh.read()
     except OSError:
-        _SEED_BYTES.pop(path, None)
+        _SEED_BYTES.pop(os.path.abspath(path), None)
 
 
 def restore_seeded_contract(root: str) -> "str | None":
@@ -2337,7 +2339,7 @@ def restore_seeded_contract(root: str) -> "str | None":
     restored = []
     for base in (SEED_BASENAME, SEED_BASENAME_JS):
         path = os.path.join(root, base)
-        wanted = _SEED_BYTES.get(path)
+        wanted = _SEED_BYTES.get(os.path.abspath(path))
         if wanted is None:
             continue                      # not seeded by us this run
         try:

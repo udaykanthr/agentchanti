@@ -902,6 +902,8 @@ def _run_task_impl(
             log.error("Pipeline failed: require_independent_evidence is set "
                       "and nothing outside this run's own output verified it")
             pipeline_success = False
+            from .orchestrator.checklist import only_unverified
+            only_unverified()
 
     return TaskResult(
         success=pipeline_success,
