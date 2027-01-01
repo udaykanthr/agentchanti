@@ -213,7 +213,7 @@ def test_a_check_that_never_passes_fails_the_step(project):
 
 
 def test_a_build_that_does_nothing_fails(project):
-    (ok, error), _ = build(project, "All done!")
+    (ok, error), _ = build(project, "All done!", "All done!")
     assert not ok and "no files" in error
 
 

@@ -8,7 +8,9 @@ nothing after it.
 
 Random keys and clicks, in copies of the project, so that a high score written
 while playing never reaches it. Only a crash inside the project's own code is a
-finding. A program that closes, hangs or cannot be played here says nothing,
+finding, or a screen that hardly changes in any session although the program
+reads movement keys: in the next round a snake waited for a `start()` that
+nothing called, and never moved. A program that closes, hangs or cannot be played here says nothing,
 and nothing is claimed about whether a game is fun or its speed is right.
 Pygame only: pressing keys needs the toolkit.
 """
@@ -25,6 +27,7 @@ log = logging.getLogger(__name__)
 SECONDS = 12
 SESSIONS = 3
 _PYGAME_RE = re.compile(r"^\s*(?:import|from)\s+pygame\b", re.MULTILINE)
+_MOVES_RE = re.compile(r"\bK_(?:UP|DOWN|LEFT|RIGHT|[wasd])\b")
 # Missing from the copy, or from this machine, rather than wrong in the code.
 _NOT_THE_CODE_RE = re.compile(
     r"^(?:ModuleNotFoundError|ImportError|MemoryError|"
@@ -57,6 +60,16 @@ def play_problem(executor, root: str, entry: str, files: dict) -> str:
             f'python "{driver}" {SECONDS} "{entry}" {quoted}',
             timeout=SECONDS + 45)
         out = (out or "").replace("\r", "")
+        if not ok and "SCREEN HARDLY CHANGED" in out and any(
+                _MOVES_RE.search(str(source)) for path, source in files.items()
+                if path.endswith(".py") and not _is_test_file(path)):
+            return (f"`{entry}` starts, but cannot be played. In {SESSIONS} "
+                    f"sessions of {SECONDS} seconds each, movement keys, Enter, "
+                    "Space and clicks at random places almost never changed "
+                    "the screen. Find out why nothing moves: for example a "
+                    "state that is never set to running, a method nobody "
+                    "calls, a key that is not read, or a time in milliseconds "
+                    "used as seconds.")
         # The driver is in every traceback; a file of the project must be too.
         if (ok or "Traceback" not in out or top not in out
                 or _NOT_THE_CODE_RE.search(out)):

@@ -15,10 +15,17 @@ error = type("error", (Exception,), {})
 for i, n in enumerate("UP DOWN LEFT RIGHT w a s d RETURN SPACE r p 1 2 3".split()):
     globals()["K_" + n] = 200 + i
 KEYDOWN, KEYUP, MOUSEBUTTONDOWN, MOUSEBUTTONUP = 1, 2, 3, 4
+OPENGL = 2
+picture = [b"0"]
+class _B:
+    raw = property(lambda self: picture[0])
 class _S:
     get_width = get_height = lambda self: 100
+    get_flags = lambda self: 0
+    get_buffer = lambda self: _B()
 class display:
     get_surface = staticmethod(lambda: _S())
+    flip = update = staticmethod(lambda: None)
 _q = queue.Queue()
 class event:
     Event = staticmethod(lambda kind, values: (kind, values))
@@ -77,6 +84,21 @@ def test_what_says_nothing(game, source):
 def test_the_project_is_not_touched(game):
     play(game, KEYS + "        pass\n")
     assert not (game / "highscore.txt").exists()
+
+
+LOOP = (HEAD + "n = 0\nwhile True:\n    n += 1\n"
+        "    pygame.picture[0] = str({shows}).encode()\n"
+        "    pygame.display.flip(); time.sleep(0.01)  # pygame.{key}\n")
+
+
+@pytest.mark.parametrize("shows,key,said", [
+    ("min(n, 2)", "K_UP", "cannot be played"),          # a menu, then frozen
+    ("n", "K_UP", ""),                                  # it moves
+    ("1", "K_h", ""),                                   # a picture viewer
+])
+def test_a_game_in_which_nothing_moves(game, shows, key, said):
+    found = play(game, LOOP.format(shows=shows, key=key))
+    assert (said in found) if said else found == ""
 
 
 @pytest.mark.parametrize("crashes,ok,repairs", [

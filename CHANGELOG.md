@@ -31,8 +31,10 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   goes back to the model that wrote it. A window program that closes at once
   with no error no longer counts as launched.
 - **A new pygame program is played before it is accepted.** Random keys and
-  clicks for 12 seconds, in copies of the project. A crash goes back to be
-  fixed; if it cannot be, the run fails and the build is kept.
+  clicks for 12 seconds, in copies of the project. A crash, or a game in which
+  nothing ever moves, goes back to be fixed; if it cannot be, the run fails and the build is kept.
+- **A build whose first reply writes nothing is asked once more**, and writing
+  a Python file with a syntax error says so at once.
 - **A test suite that hangs is no longer run two more times** under other
   commands.
 - **A test package is never launched as the program**, and a launch fix that

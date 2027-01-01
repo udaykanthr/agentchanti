@@ -606,8 +606,22 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
         _record_loop_run(step_idx, turns, used, outcome, False)
         return ok, detail
 
+    def acted() -> bool:
+        return bool(used["write_file"] or used["edit_file"]
+                    or used["run_command"])
+
     talk(BUILD_TURNS, "Building")
-    if not (used["write_file"] or used["edit_file"] or used["run_command"]):
+    if not acted():
+        # Measured 2027-01-02: one reply of 45 tokens with no tool call ended
+        # a build, and recovery then passed its check with a dummy test.
+        log.info("[Checklist] step %d: nothing was written, asking again",
+                 step_idx + 1)
+        messages.append(Message(role="user", content=(
+            "Nothing has been built yet. Do not describe the work: build it "
+            "now by calling write_file, starting with the core logic, and "
+            "continue until every item is done.")))
+        talk(BUILD_TURNS, "Building")
+    if not acted():
         return finish("no-tools", False,
                       "The build wrote no files and ran no commands.")
     messages.append(Message(role="user", content=_REVIEW.format(

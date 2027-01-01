@@ -186,6 +186,10 @@ reported success.
   seconds. Copies, because playing writes high scores.
 - **Only a traceback through the project's own files counts.** Closing,
   hanging, a missing module and a device error are not findings.
+- **Or a screen that hardly changes** (at most 3 pictures in every session),
+  when the code reads movement keys. Measured in the next round: a snake waited
+  for a `start()` nothing called, all tests passed, and the run reported
+  success. Pictures are read as each is shown, never from another thread.
 - It runs in the build's fix rounds (`launch_problem`) and again after the
   final launch, for new projects only. There it gets one repair with tools.
 - **A crash that stays fails the run and keeps the build** (`keep_build`). A

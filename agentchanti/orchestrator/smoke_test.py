@@ -1270,7 +1270,9 @@ def run_smoke_verification(
                     continue
             # It starts, so it is kept: starting over has produced worse.
             from .checklist import keep_build
-            keep_build(f"`{cmd}` starts, but crashes while it is being used")
+            keep_build(f"`{cmd}` starts, but " + (
+                "cannot be played" if "cannot be played" in out else
+                "crashes while it is being used"))
             return False, f"[SmokeTest] {out[:1500]}"
         if _is_headless_failure(out):
             _logger.info(

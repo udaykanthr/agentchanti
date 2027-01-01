@@ -2,7 +2,8 @@
 
 Started by path with the project's own interpreter, so it may import nothing
 from agentchanti. `play_driver.py <seconds> <entry> <copy> [<copy> ...]`: one
-session for each copy, at the same time. Exit code 3 means one crashed.
+session for each copy, at the same time. Exit code 3 means one crashed, 4 that
+the screen hardly changed in any of them.
 """
 import os
 import random
@@ -10,6 +11,33 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
+
+
+STILL = 3                                    # a menu, a board, a last screen
+_frames = {"seen": set(), "shown": 0, "next": 0.0}
+
+
+def _watch(pygame):
+    """Count the different pictures shown. Read as each one is finished."""
+    def counted(show):
+        def shown(*args, **kwargs):
+            result = show(*args, **kwargs)
+            now = time.monotonic()
+            if now >= _frames["next"]:
+                _frames["next"] = now + 0.05
+                try:
+                    surface = pygame.display.get_surface()
+                    if not surface.get_flags() & pygame.OPENGL:
+                        _frames["seen"].add(zlib.crc32(
+                            surface.get_buffer().raw))
+                        _frames["shown"] += 1
+                except (pygame.error, AttributeError, TypeError):
+                    pass                     # no verdict without pictures
+            return result
+        return shown
+    for name in ("flip", "update"):
+        setattr(pygame.display, name, counted(getattr(pygame.display, name)))
 
 
 def _press(pygame, seconds, rng):
@@ -39,7 +67,8 @@ def _press(pygame, seconds, rng):
                 pygame.event.post(pygame.event.Event(kind, values))
         except pygame.error:
             continue                         # between two windows, or closing
-    os._exit(0)                              # survived
+    still = _frames["shown"] >= 20 and len(_frames["seen"]) <= STILL
+    os._exit(4 if still else 0)              # survived
 
 
 def play(seconds, entry, folder, seed):
@@ -54,6 +83,7 @@ def play(seconds, entry, folder, seed):
         os.path.join(*parts[:-1], "__init__.py"))
     sys.path.insert(0, folder if package else
                     os.path.join(folder, *parts[:-1]))
+    _watch(pygame)
     threading.Thread(target=_press, daemon=True, args=(
         pygame, seconds, random.Random(seed))).start()
     try:
@@ -83,18 +113,25 @@ def main():
             [sys.executable, os.path.abspath(__file__), seconds, entry, folder],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE))
+    codes = []
     for process in running:
         try:
             _, err = process.communicate(timeout=float(seconds) + 20)
         except subprocess.TimeoutExpired:
             process.kill()
+            codes.append(None)
             continue
+        codes.append(process.returncode)
         if process.returncode == 3:
             for other in running:
                 other.kill()
             sys.stdout.buffer.write(err[-4000:])
             sys.stdout.flush()
             sys.exit(3)
+    if codes and set(codes) == {4}:
+        sys.stdout.write("SCREEN HARDLY CHANGED")
+        sys.stdout.flush()
+        sys.exit(4)
 
 
 if __name__ == "__main__":

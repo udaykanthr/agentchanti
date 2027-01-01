@@ -98,3 +98,22 @@ def test_a_hanging_suite_is_not_run_again(project, result, tried):
     step = SimpleNamespace(verify_cmd="python -m unittest -p x.py")
     checklist._run_the_tests(step, result, tools, str(project))
     assert len(ran) == tried
+
+
+def test_a_build_that_only_talks_is_asked_once_more(project):
+    steps = propose(FakeLLM(SPEC))[0]
+    (ok, _), llm = build(project, "I will build it now.",
+                         write("check.py", OK), "done", DONE, steps=steps)
+    assert ok and "Nothing has been built" in str(llm.seen[1][0][-1].content)
+    steps = propose(FakeLLM(SPEC))[0]
+    (ok, why), _ = build(project, "I will.", "I will.", steps=steps)
+    assert not ok and "wrote no files" in why
+
+
+def test_writing_broken_python_says_so(project):
+    from agentchanti.agent_tools import AgentTools
+    from agentchanti.executor import Executor
+    tools = AgentTools(str(project), executor=Executor())
+    assert "not valid Python" in tools._tool_write_file("a.py", 'x = 1\n"\n')
+    assert (project / "a.py").exists()
+    assert "WARNING" not in tools._tool_write_file("b.py", "x = 1\n")

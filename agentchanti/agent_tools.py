@@ -1264,6 +1264,13 @@ class AgentTools:
             except OSError as exc:
                 log.warning("[AgentTools] could not remove superseded "
                             "'%s': %s", stale, exc)
+        if rel_key.endswith(".py"):
+            # Written all the same: the rest of the file is usually right.
+            try:
+                compile(content, rel_key, "exec")
+            except (SyntaxError, ValueError) as exc:
+                note += (f"\nWARNING: this file is not valid Python and will "
+                         f"fail when it is imported: {exc}. Fix it now.")
         return f"OK: wrote {len(content)} chars to {path}{note}"
 
     def _note_new_package(self, rel: str) -> None:
