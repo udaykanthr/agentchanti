@@ -6,6 +6,12 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+## 0.14.0 — 2027-01-01
+
+New projects and features are now built from an agreed feature list, in any
+language, with extras that fit the request. Also many fixes for correct
+projects being reported as failed, and for resuming after an undo.
+
 ### Changed
 
 - **New projects and features are built from an agreed feature list.**
