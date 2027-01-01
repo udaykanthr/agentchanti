@@ -408,6 +408,8 @@ def _run_task_impl(
         task = (f"{task}\n\nAGREED SPECIFICATION (the code follows it):\n"
                 f"{_agreed['spec']}")
         intent_spec = None
+        _checklist.remember(
+            os.path.join(cfg.EMBEDDING_CACHE_DIR, "knowledge.json"))
         if _new_project and _agreed["language"]:
             language = _agreed["language"]
             coder.role = (f"Write clean {get_language_name(language)} code "

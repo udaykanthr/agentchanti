@@ -246,11 +246,13 @@ def main():
         if exit_code == _checklist.FALLBACK:
             # Its files were set aside; the same task runs once more, planned
             # step by step.
-            exit_code = _main_impl() or 0
-            _notice = _checklist.set_aside_notice()
-            if _notice:
-                log.warning("[Checklist] %s", _notice)
-                print(f"\n  {_notice}")
+            try:
+                exit_code = _main_impl() or 0
+            finally:                     # said even when that run crashes
+                _notice = _checklist.set_aside_notice()
+                if _notice:
+                    log.warning("[Checklist] %s", _notice)
+                    print(f"\n  {_notice}")
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
         sys.exit(130)
@@ -1581,6 +1583,8 @@ def _main_impl():
                 print(f"\nPlanning stopped: {exc}")
                 sys.exit(1)
         if _built_from is not None:
+            _checklist.remember(
+                os.path.join(cfg.EMBEDDING_CACHE_DIR, "knowledge.json"))
             from ..language import task_requests_tests
             from .plan_step import (
                 fix_import_dependencies, is_structured_plan,
@@ -1779,8 +1783,11 @@ def _main_impl():
                     # The briefing is only copied onto memory AFTER planning
                     # succeeds — at this point it lives on the planner.
                     _contradiction = done_contradicted_by_briefing(
-                        getattr(planner, "_task_briefing", "")
-                        or getattr(memory, "_task_briefing", "") or "")
+                        getattr(planner, "_task_briefing", "") or "")
+                    if _checklist.set_aside_notice():
+                        _contradiction = ("An earlier build was removed from "
+                                          "the project. Nothing of it is left, "
+                                          "so the whole task is still to do.")
                     if _contradiction and plan_attempt < MAX_PLAN_RETRIES:
                         log.warning(
                             "[Plan] ==DONE== rejected — the briefing requires "
@@ -1793,6 +1800,11 @@ def _main_impl():
                             "Emit a plan whose steps make this change. "
                             "Do NOT output ==DONE==.")
                         continue
+                    if _checklist.set_aside_notice():
+                        log.error("Pipeline failed: the planner called the "
+                                  "task done, but nothing has been built")
+                        display.finish(success=False)
+                        return 1
                     _done_msg = _done_reason or "Task already satisfied — no changes needed."
                     log.info("[Plan] Planner signalled ==DONE==: %s", _done_msg)
                     display.show_status(_done_msg)

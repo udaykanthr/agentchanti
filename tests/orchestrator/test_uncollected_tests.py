@@ -320,3 +320,71 @@ def test_a_broken_check_is_settled_by_the_tests(project, expected, discard):
     checklist._run.silent_check = "no_such_tool_xyz --all"
     (project / "tests" / "test_game.py").write_text(UNIT.format(expected))
     assert checklist.should_fall_back() is discard
+
+
+# ── The stages after the build, and the restart ──────────────────────────
+
+def test_a_whole_folder_run_leaves_the_contract_out(project):
+    from agentchanti.orchestrator import acceptance_seed as seed
+    from agentchanti.orchestrator.agent_loop import verify_cmd_for_language
+    assert seed.without_contract("python -m pytest") == "python -m pytest"
+    (project / seed.SEED_BASENAME).write_text(
+        "# agentchanti:acceptance-seed task=a body=b\n" + UNIT.format(2))
+    (project / "tests" / "test_game.py").write_text(UNIT.format(1))
+    for cmd in (seed.without_contract("python -m pytest"),
+                verify_cmd_for_language("python", ".")):
+        ok, out = Executor().run_command(cmd)
+        assert ok and "1 passed" in out
+    assert seed.without_contract("npm test") == "npm test"
+    # A test the user wrote under that name is theirs, and is run.
+    (project / seed.SEED_BASENAME).write_text(UNIT.format(2))
+    assert seed.without_contract("python -m pytest") == "python -m pytest"
+
+
+def test_bulk_tests_use_it():
+    import inspect
+
+    from agentchanti.orchestrator import pipeline
+    src = inspect.getsource(pipeline.run_bulk_test_execution_and_fix)
+    assert src.index("without_contract(base_cmd") < src.index(
+        "executor.run_command(base_cmd")
+
+
+@pytest.mark.parametrize("before", [None, b'{"old": 1}'])
+def test_notes_about_a_removed_build_go_with_it(project, before):
+    notes = project / ".agentchanti" / "knowledge.json"
+    notes.parent.mkdir()
+    if before:
+        notes.write_bytes(before)
+    checklist._run = checklist._Run()
+    checklist.remember(str(notes))
+    notes.write_text('{"fact": "snake/ already exists"}')
+    (project / "game.py").write_text("x = 1\n")
+    assert checklist.set_aside(".")
+    assert (notes.read_bytes() if notes.exists() else None) == before
+
+
+def test_the_place_is_named_even_if_the_second_run_crashes(monkeypatch, capsys):
+    from agentchanti.orchestrator import cli
+
+    def runs():
+        yield checklist.FALLBACK
+        raise RuntimeError("boom")
+    it = runs()
+    monkeypatch.setattr(cli, "_main_impl", lambda: next(it))
+    monkeypatch.setattr(checklist, "reset", lambda: None)
+    monkeypatch.setattr(checklist, "_set_aside_at", "C:/kept/here")
+    with pytest.raises(RuntimeError):
+        cli.main()
+    assert "C:/kept/here" in capsys.readouterr().out
+
+
+def test_done_is_refused_after_a_restart():
+    import inspect
+
+    from agentchanti.orchestrator import cli
+    src = inspect.getsource(cli._main_impl)
+    done = src[src.index('if "==DONE==" in plan:'):]
+    done = done[:done.index("Planner signalled ==DONE==")]
+    assert done.count("set_aside_notice()") == 2 and "return 1" in done
+    assert "memory" not in done.split("_contradiction = ")[1][:200]

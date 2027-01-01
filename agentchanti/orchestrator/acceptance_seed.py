@@ -2311,6 +2311,16 @@ def _remember_seed_bytes(path: str) -> None:
         _SEED_BYTES.pop(os.path.abspath(path), None)
 
 
+def without_contract(cmd: str, root: str = ".") -> str:
+    """*cmd*, leaving a contract this tool generated out of a whole-folder
+    pytest run. It is judged by the evidence check and may not fail a suite.
+    """
+    if (re.fullmatch(r"python -m pytest(?: -q)?", cmd or "")
+            and seed_state(os.path.join(root, SEED_BASENAME)) is not None):
+        return f"{cmd} --ignore={SEED_BASENAME}"
+    return cmd
+
+
 def restore_seeded_contract(root: str) -> "str | None":
     """Put the contract back if anything in the run altered it.
 

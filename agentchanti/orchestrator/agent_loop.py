@@ -2038,7 +2038,8 @@ def verify_cmd_for_language(language: str | None,
         # the app's real state (mirrors BulkTest's Django detection).
         if os.path.isfile(os.path.join(project_root, "manage.py")):
             return "python manage.py test --noinput"
-        return "python -m pytest -q"
+        from .acceptance_seed import without_contract
+        return without_contract("python -m pytest -q", project_root)
     if lang in ("javascript", "typescript"):
         # Only trust `npm test` when the project actually defines it;
         # guessing a runner (jest vs vitest) misfires too often.

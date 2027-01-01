@@ -101,6 +101,7 @@ class _Run:
         self.contract_digest = ""
         self.protected: set = set()
         self.silent_check = ""         # a failed check that ran no test
+        self.memory: dict = {}         # files of learned notes, as they were
         self.only_unverified = False   # nothing failed, nothing confirmed it
 
 
@@ -612,6 +613,20 @@ def _contract_problem(executor, root: str) -> str:
 
 # ── Starting again with the planner ──────────────────────────────────────
 
+def remember(path: str) -> None:
+    """Undo what the run adds to *path* too, if its build is set aside.
+
+    Notes about a build that is gone made the planner treat its files as
+    existing, and once answer that the task was already done.
+    """
+    if _run is not None:
+        try:
+            with open(path, "rb") as fh:
+                _run.memory[path] = fh.read()
+        except OSError:
+            _run.memory[path] = None
+
+
 def only_unverified() -> None:
     """The run fails for want of independent evidence and nothing else."""
     if _run is not None:
@@ -677,7 +692,7 @@ def set_aside(root: str = ".") -> bool:
     from ..snapshot import _candidates, project_data_dir, restore_snapshot
     if _run is None:
         return False
-    before, snapshot = _run.files_before, _run.snapshot
+    before, snapshot, memory = _run.files_before, _run.snapshot, _run.memory
     _run, _disabled = None, True
     created = [f for f in _candidates(root)[0] if f not in before]
     dest = os.path.join(project_data_dir(root), "set-aside",
@@ -687,6 +702,12 @@ def set_aside(root: str = ".") -> bool:
             target = os.path.join(dest, rel)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.move(os.path.join(root, rel), target)
+        for path, content in memory.items():
+            if content is not None:
+                with open(path, "wb") as fh:
+                    fh.write(content)
+            elif os.path.exists(path):
+                os.remove(path)
         if before:
             ok, detail = restore_snapshot(root, snapshot)
             if not ok:

@@ -17,6 +17,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A build's check holds only the check.** A remark after the command, Linux
   shell syntax, or starting the app made it fail or time out whatever was
   built. The generated acceptance test can no longer fail it either.
+- **Starting again no longer trusts notes about the build that was removed.**
+  The planner took its files for existing ones, and could report an empty
+  project as finished.
 - **The generated acceptance test is put back if the build moves or edits
   it.** In new projects this never worked, so the evidence was lost.
 - **Single quotes work in commands on Windows.** `-p '*test.py'` matched no

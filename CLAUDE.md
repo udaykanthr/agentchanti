@@ -124,6 +124,12 @@ set aside, and the planner shipped a game whose START button runs one frame.
   wrote. `_run_the_tests` also replaces a failing check that collected the
   seeded contract, and `_says_nothing` runs the project's own tests before a
   build whose check never ran one is discarded.
+- **A restart forgets the build it replaced** (`remember`). `knowledge.json`
+  still said `snake/` and its tests existed, so the planner planned around
+  missing files and once answered `==DONE==` for an empty folder, which then
+  crashed on an unassigned `memory`. After a restart `==DONE==` is refused.
+- **No suite run collects the seeded contract** (`without_contract`). Measured
+  the same day: BulkTest's bare pytest did, spent 20 turns and failed a build.
 - **Missing evidence is not a failed build** (`only_unverified`). Measured
   2027-01-02 on the same prompt: a build wrote no tests, and the escalated
   model satisfied the empty check with `move test_acceptance_contract.py
