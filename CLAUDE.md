@@ -88,6 +88,11 @@ folder up. One model added a second manage.py and broke the real test command;
 the other spent 20 fix turns and 1.1M tokens. When the file a command opens is
 absent here and in exactly one folder below, `cd <folder> &&` is added.
 
+**The prompt names no runner as an example.** A hint that mentioned `python -m
+unittest` made 3 of 8 Django checklists use it instead of manage.py, and one
+run then needed two conflicting test setups and started over (722k tokens).
+Asking for the framework's own runner gave manage.py in 16 of 16.
+
 ### A Name The User's Tests Use (orchestrator/tested_names.py)
 
 Measured 2027-01-01, "change the theme color to red": the plan renamed `MINT`,
