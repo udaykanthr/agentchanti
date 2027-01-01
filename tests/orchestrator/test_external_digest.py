@@ -26,6 +26,7 @@ documents as the harmful one.
 must not read as one that looked and found nothing — the
 `empty_suite_reason` mistake pointed at a safety net.
 """
+import re
 import pytest
 
 from agentchanti.orchestrator import external_state as ext
@@ -155,8 +156,8 @@ class TestItIsWiredIntoTheLoop:
 
     def test_the_observation_uses_the_combined_digest(self):
         src = self._loop_src()
-        assert "observe_gate_verdict(\n                verify_cmd, result, " \
-               "_combined_digest())" in src.replace("\r\n", "\n"), (
+        assert re.search(r"observe_gate_verdict\(\s*verify_cmd, result, "
+                         r"_combined_digest\(\)[,)]", src), (
             "the stall detector still sees only files, so a tool-only run "
             "can never meet its two-digest condition")
 

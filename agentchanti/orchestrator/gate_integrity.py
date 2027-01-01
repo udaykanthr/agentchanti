@@ -744,7 +744,8 @@ def _reached_the_code(result: str) -> bool:
 
 
 def observe_gate_verdict(cmd: str | None, result: str,
-                         artifact_digest: str) -> str | None:
+                         artifact_digest: str, *,
+                         misses_tests: bool = False) -> str | None:
     """Record one verdict; return a reason once the gate is proven stalled.
 
     Stalled means all four of:
@@ -777,6 +778,10 @@ def observe_gate_verdict(cmd: str | None, result: str,
     The bias is deliberate: a false negative costs turns the loop had
     anyway, a false positive suppresses real work.
 
+    *misses_tests* says the command collected nothing although the step wrote
+    tests. "Ran 0 tests" reads like a runner reporting on the code, but it
+    never reached any, so it meets the last condition.
+
     Returns None while any condition is unmet, so the ordinary case — a
     gate failing differently as the code improves — is untouched.
     """
@@ -798,7 +803,7 @@ def observe_gate_verdict(cmd: str | None, result: str,
             return None
         if len(entry["digests"]) < 2:
             return None
-        if _reached_the_code(results[-1]):
+        if not misses_tests and _reached_the_code(results[-1]):
             return None
         entry["reported"] = True
 

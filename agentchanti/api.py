@@ -124,6 +124,8 @@ def run_task(
         if (not result.success and checklist.should_fall_back()
                 and checklist.set_aside(os.getcwd())):
             result = run()               # planned step by step this time
+            if checklist.set_aside_notice():
+                log.warning("[Checklist] %s", checklist.set_aside_notice())
         return result
     finally:
         os.chdir(original_dir)

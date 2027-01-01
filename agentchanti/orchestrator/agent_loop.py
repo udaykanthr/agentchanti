@@ -1216,6 +1216,13 @@ def run_agent_loop(
                      or required_files or ()),
             root=getattr(tools, "project_root", None) or ".")
 
+    def _own_tests() -> list:
+        """The tests this step wrote or declared, which its gate should run."""
+        from .uncollected_tests import written_tests
+        return written_tests(
+            getattr(tools, "project_root", None) or ".",
+            [*edited_files, *(required_files or ())])
+
     def _try_platform_variants(result: str) -> str:
         """Re-run the gate under the other dialect's reading of it.
 
@@ -1233,16 +1240,30 @@ def run_agent_loop(
         the original verdict untouched.
         """
         nonlocal verify_cmd
+        from .evidence import ran_some_tests
         from .gate_directory import names_something_missing
         note = ""
         moved = _directory_variants(result)
+        from .uncollected_tests import collecting_commands, ran_no_tests
+        finds = (collecting_commands(
+            verify_cmd, _own_tests(),
+            getattr(tools, "project_root", None) or ".")
+            if ran_no_tests(result) else [])
         for reason, variant in (_gate_variants(verify_cmd)
-                                + moved):
+                                + moved + finds):
             variant_result = _verify_once(variant)
             if not verify_passed(variant_result):
                 # The corrected check got as far as the code, so its failure
                 # is the useful one. The original only says it looked in the
                 # wrong folder, which invites a file that makes it pass.
+                if ((reason, variant) in finds and not note
+                        and ran_some_tests(variant_result)):
+                    note = (
+                        "\n\nThat check finds none of your tests, which is a "
+                        "defect in the check. Do not add or rename files to "
+                        f"suit it. This one runs them:\n{variant}\nand it "
+                        f"fails with:\n{truncate_middle(variant_result, 900)}"
+                        "\nMake it pass.")
                 if ((reason, variant) in moved and not note
                         and not names_something_missing(variant_result)):
                     note = (
@@ -1370,8 +1391,10 @@ def run_agent_loop(
         # until the step has produced everything it promised.
         if _stalled_reason is None and not _missing_required(
                 tools, required_files):
+            from .uncollected_tests import ran_no_tests
             _stalled_reason = observe_gate_verdict(
-                verify_cmd, result, _combined_digest())
+                verify_cmd, result, _combined_digest(),
+                misses_tests=ran_no_tests(result) and bool(_own_tests()))
         return result
 
     _warned_unprobed = False

@@ -247,6 +247,10 @@ def main():
             # Its files were set aside; the same task runs once more, planned
             # step by step.
             exit_code = _main_impl() or 0
+            _notice = _checklist.set_aside_notice()
+            if _notice:
+                log.warning("[Checklist] %s", _notice)
+                print(f"\n  {_notice}")
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
         sys.exit(130)

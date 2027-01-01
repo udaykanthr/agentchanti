@@ -1815,6 +1815,17 @@ class Executor:
         project scan had reported the directory empty. Here is the one
         seam every route passes through.
         """
+        # First, so every check below judges the command that will really run:
+        # cmd.exe takes `rmdir 'app'` literally and `rmdir "app"` at its word.
+        from .shell_text import for_this_shell
+        _written = Executor._sanitize_unicode(cmd)
+        cmd = for_this_shell(
+            _written, os.name == 'nt' and not Executor._needs_powershell(cmd),
+            lambda c: bool(Executor._shell_free_argv(c)
+                           or Executor._inline_script_chain(c)))
+        if cmd != _written:
+            log.info("[Executor] Quoted for this shell: %s", _written)
+
         from .orchestrator.gate_safety import command_destructive_reason
         _danger = command_destructive_reason(cmd, cwd or os.getcwd())
         if _danger is not None:

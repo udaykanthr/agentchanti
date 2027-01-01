@@ -1,0 +1,212 @@
+"""A check that finds none of the tests there are (uncollected_tests.py)."""
+import pytest
+
+from agentchanti.agent_tools import NO_TESTS_MARKER, AgentTools
+from agentchanti.executor import Executor
+from agentchanti.llm.chat_types import ChatResponse, ToolCall
+from agentchanti.orchestrator import checklist
+from agentchanti.orchestrator import gate_integrity as gi
+from agentchanti.orchestrator.agent_loop import (gate_proven_not_measuring,
+                                                 run_agent_loop)
+from agentchanti.orchestrator.plan_step import PlanStep, shallow_gate_reason
+from agentchanti.orchestrator.uncollected_tests import (collecting_commands,
+                                                        written_tests)
+
+UNIT = ("import unittest\nclass T(unittest.TestCase):\n"
+        "    def test_a(self):\n        self.assertEqual({}, 1)\n")
+MISSES = 'python -m unittest discover -s tests -p "*nothing.py"'
+
+
+@pytest.fixture(autouse=True)
+def project(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    (root / "tests").mkdir(parents=True)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr("agentchanti.snapshot.project_data_dir",
+                        lambda root=".": str(tmp_path / "data"))
+    checklist.reset()
+    gi.reset_gate_verdicts()
+    gi.reset_repairs()
+    yield root
+    checklist.reset()
+    gi.reset_gate_verdicts()
+    gi.reset_repairs()
+
+
+class FakeLLM:
+    def __init__(self, *replies):
+        self.replies, self.seen = list(replies), []
+
+    def supports_tools(self):
+        return True
+
+    def chat(self, messages, tools=None):
+        self.seen.append(list(messages))
+        reply = self.replies.pop(0) if self.replies else "done"
+        return (reply if isinstance(reply, ChatResponse)
+                else ChatResponse(text=reply))
+
+
+def write(path, content):
+    return ChatResponse(text="", tool_calls=[ToolCall(
+        name="write_file", arguments={"path": path, "content": content},
+        id=path)])
+
+
+def build(llm, verify):
+    step = PlanStep(id="1.1", step_type="CODE", index=0, verify_cmd=verify)
+    step.checklist = {"stage": 1, "stages": 1, "items": [1], "spec": "x"}
+    executor = Executor()
+    checklist._run = checklist._Run()
+    result = checklist.run_build_step(
+        llm, AgentTools(project_root=".", executor=executor), step, "Build",
+        "a game", executor)
+    return step, result
+
+
+# ── Finding them ─────────────────────────────────────────────────────────
+
+def test_only_files_with_a_test_count(project):
+    (project / "tests" / "__init__.py").write_text("")
+    (project / "tests" / "test_empty.py").write_text("x = 1\n")
+    (project / "tests" / "test_game.py").write_text(UNIT.format(1))
+    (project / "game.test.js").write_text("test('a', () => {})")
+    assert written_tests(".") == ["tests/test_game.py"]
+
+
+@pytest.mark.parametrize("cmd, tests, expected", [
+    (MISSES, ["tests/test_a.py"],
+     'python -m unittest discover -s "tests"'),
+    (MISSES, ["tests/a_test.py"],
+     'python -m unittest discover -s "tests" -p "*test*.py"'),
+    # The root also holds the generated contract, so files are named.
+    ("python -m unittest discover -p x.py", ["test_a.py"],
+     'python -m unittest "test_a.py"'),
+    ("cd app && python -m unittest", ["app/tests/test_a.py"],
+     'cd app && python -m unittest discover -s "tests"'),
+])
+def test_the_command_that_finds_them(cmd, tests, expected):
+    assert collecting_commands(cmd, tests)[0][1] == expected
+
+
+@pytest.mark.parametrize("cmd, tests", [
+    ("npm test", ["tests/test_a.py"]),
+    ("python -m unittest && npm run build", ["tests/test_a.py"]),
+    ("cd app && python -m unittest", ["tests/test_a.py"]),
+    (MISSES, []),
+    (None, ["tests/test_a.py"]),
+])
+def test_no_command_is_invented(cmd, tests):
+    assert collecting_commands(cmd, tests) == []
+
+
+# ── The checklist build ──────────────────────────────────────────────────
+
+def test_a_check_that_misses_passing_tests_is_replaced(project):
+    llm = FakeLLM(write("tests/test_game.py", UNIT.format(1)), "built", "ok")
+    step, (ok, _) = build(llm, MISSES)
+    assert ok
+    assert step.verify_cmd == 'python -m unittest discover -s "tests"'
+    assert not any("check fails" in str(m.content) for m in llm.seen[-1])
+
+
+def test_bare_functions_are_run_with_pytest(project):
+    llm = FakeLLM(write("tests/test_game.py", "def test_a():\n    pass\n"),
+                  "built", "ok")
+    step, (ok, _) = build(llm, MISSES)
+    assert ok and "pytest" in step.verify_cmd
+
+
+def test_failing_tests_still_fail_the_build(project):
+    llm = FakeLLM(write("tests/test_game.py", UNIT.format(2)), "built", "ok")
+    step, (ok, info) = build(llm, MISSES)
+    assert not ok and "2 != 1" in info
+    assert not gate_proven_not_measuring(info)
+    assert checklist.should_fall_back()
+
+
+def test_tests_nothing_can_collect_do_not_convict(project):
+    (project / "check.py").write_text(
+        "print('Ran 0 tests in 0.0s')\nprint('NO TESTS RAN')\nraise SystemExit(5)")
+    llm = FakeLLM(write("tests/test_game.py", UNIT.format(1)), "built", "ok")
+    _, (ok, info) = build(llm, "python check.py unittest")
+    assert not ok and gate_proven_not_measuring(info)
+
+
+def test_a_build_without_tests_gets_recovery_but_is_kept(project):
+    llm = FakeLLM(write("game.py", "x = 1\n"), "built", "ok")
+    _, (ok, info) = build(llm, MISSES)
+    assert not ok and not gate_proven_not_measuring(info)
+    assert not checklist.should_fall_back()
+    assert (project / "game.py").exists()
+    # Recovery then added a test that fails: a real verdict.
+    (project / "tests" / "nothing.py").write_text(UNIT.format(2))
+    assert checklist.should_fall_back()
+
+
+def test_the_end_of_the_run_says_where_the_first_build_went(project):
+    (project / "game.py").write_text("x = 1\n")
+    assert checklist.set_aside_notice() == ""
+    checklist._run = checklist._Run()
+    assert checklist.set_aside(".")
+    assert "set-aside" in checklist.set_aside_notice()
+    checklist.reset()
+    assert checklist.set_aside_notice() == ""
+
+
+# ── The ordinary loop ────────────────────────────────────────────────────
+
+def test_the_loop_adopts_a_check_that_finds_its_tests(project):
+    llm = FakeLLM(write("tests/test_game.py", UNIT.format(1)))
+    ok, _ = run_agent_loop(
+        llm, AgentTools(project_root=".", executor=Executor()),
+        "write tests", "a game", verify_cmd=MISSES, max_turns=3)
+    assert ok and len(llm.seen) == 1
+
+
+def test_the_loop_shows_the_failure_the_check_was_hiding(project):
+    llm = FakeLLM(write("tests/test_game.py", UNIT.format(2)))
+    ok, _ = run_agent_loop(
+        llm, AgentTools(project_root=".", executor=Executor()),
+        "write tests", "a game", verify_cmd=MISSES, max_turns=3)
+    assert not ok
+    assert any("2 != 1" in str(m.content) for m in llm.seen[1])
+
+
+def test_another_steps_tests_do_not_satisfy_this_one(project):
+    (project / "tests" / "test_old.py").write_text(UNIT.format(1))
+    llm = FakeLLM(write("game.py", "x = 1\n"))
+    ok, _ = run_agent_loop(
+        llm, AgentTools(project_root=".", executor=Executor()),
+        "write the game", "a game", verify_cmd=MISSES, max_turns=3)
+    assert not ok
+
+
+def test_an_empty_run_is_a_stall_only_when_there_were_tests():
+    empty = f"exit: FAILED\nRan 0 tests in 0.0s\n{NO_TESTS_MARKER}"
+    for misses, stalled in ((False, False), (True, True)):
+        gi.reset_gate_verdicts()
+        seen = [gi.observe_gate_verdict("t", empty, d, misses_tests=misses)
+                for d in "abc"]
+        assert bool(seen[-1]) is stalled
+
+
+# ── Checks that only prove the import ────────────────────────────────────
+
+@pytest.mark.parametrize("cmd", [
+    """python -c "import main; assert hasattr(main, '__name__')" """,
+    'python -c "from g import start, run; '
+    'assert callable(start) and callable(run)"',
+])
+def test_a_check_that_only_proves_the_import_is_weak(cmd):
+    assert shallow_gate_reason(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    'python -c "import main; assert callable(main.run)"',
+    """python -c "import main; assert hasattr(main, 'Game')" """,
+    'python -c "from g import f; assert callable(f); assert f(2) == 4"',
+    'python -c "from g import f; assert callable(f) and f(2) == 4"',
+])
+def test_a_check_that_can_fail_is_not(cmd):
+    assert shallow_gate_reason(cmd) is None

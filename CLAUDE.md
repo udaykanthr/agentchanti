@@ -93,6 +93,32 @@ unittest` made 3 of 8 Django checklists use it instead of manage.py, and one
 run then needed two conflicting test setups and started over (722k tokens).
 Asking for the framework's own runner gave manage.py in 16 of 16.
 
+### A Build Judged By A Check That Ran Nothing (uncollected_tests.py, shell_text.py)
+
+Measured 2027-01-01, snake on gpt-oss:20b. The checklist's check was `python -m
+unittest discover -s tests -p '*test.py'`. cmd.exe does not treat `'` as a
+quote, so it found 0 tests whatever was written: two fix rounds, ten recovery
+turns and ten escalated ones. The build, whose nine tests pass with `"`, was
+set aside, and the planner shipped a game whose START button runs one frame.
+87% of the run's 323k tokens went on the discarded build.
+
+- **`shell_text.for_this_shell` rewrites at the top of `run_command`, before
+  the destructive screen.** Once quoted, `rmdir 'app'` works, so the screen has
+  to see it. Only whole arguments change. It also closes `set X=value` before
+  the space and quotes `pip install x>=1`, which is a redirect in every shell.
+- **A check that collects nothing is replaced by one that runs the tests**
+  (`collecting_commands`). The checklist adopts it even when it fails, since
+  that failure is about the code. The loop adopts it only if it passes, and
+  counts only tests the step wrote or declared. Files in the root are named,
+  never discovered, because the seeded contract is there too. Python only.
+- **No restart while no test has run.** `should_fall_back` re-runs such a
+  check first, because recovery may have fixed it. With tests nothing can
+  collect, the step carries `GATE_STALLED_MARKER` and the run goes on
+  unverified. "Ran 0 tests" used to count as reaching the code, so the stall
+  rule never fired; `misses_tests` corrects that.
+- **`hasattr(m, '__name__')` and `callable(<imported name>)` are weak gates.**
+  `hasattr(main, 'Game')` and `callable(main.run)` are still accepted.
+
 ### A Name The User's Tests Use (orchestrator/tested_names.py)
 
 Measured 2027-01-01, "change the theme color to red": the plan renamed `MINT`,

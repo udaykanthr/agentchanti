@@ -100,16 +100,18 @@ class _Run:
         self.contract_dir = ""
         self.contract_digest = ""
         self.protected: set = set()
+        self.empty_check = ""          # a check that ran no tests at all
 
 
 _run: "_Run | None" = None
 _disabled = False
+_set_aside_at = ""
 
 
 def reset() -> None:
     """Forget the previous run; the next one may use a checklist again."""
-    global _run, _disabled
-    _run, _disabled = None, False
+    global _run, _disabled, _set_aside_at
+    _run, _disabled, _set_aside_at = None, False, ""
 
 
 def active() -> bool:
@@ -420,8 +422,9 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
     Returns the `(success, error)` pair every step handler returns. A failure
     goes to the ordinary recovery loop, which can also escalate.
     """
-    from .agent_loop import (_TOKEN_LIMIT_REASONS, _record_loop_run,
-                             _verify_call, verify_passed)
+    from .agent_loop import (_TOKEN_LIMIT_REASONS, GATE_STALLED_MARKER,
+                             _record_loop_run, _verify_call, verify_passed)
+    from .uncollected_tests import ran_no_tests, written_tests
     from .acceptance_seed import SEED_BASENAME
     from .gate_directory import in_project_folder
     info = plan_step.checklist
@@ -485,6 +488,7 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                 plan_step.verify_cmd, root)
             check = tools.execute_all(
                 [_verify_call(plan_step.verify_cmd)])[0].content or ""
+            check = _run_the_tests(plan_step, check, tools, root)
             if verify_passed(check):
                 check = ""
             else:
@@ -506,6 +510,13 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                  step_idx + 1, len(problems), attempt + 1, FIX_ROUNDS)
         messages.append(Message(role="user", content="\n\n".join(problems)))
         talk(FIX_TURNS, "Fixing")
+    if _run is not None:
+        _run.empty_check = plan_step.verify_cmd if ran_no_tests(check) else ""
+    if check and ran_no_tests(check) and written_tests(root):
+        return finish("gate-stalled", False, (
+            f"{GATE_STALLED_MARKER} the build's check finds none of the tests "
+            f"that are there, so it says nothing about the build:\n"
+            f"{plan_step.verify_cmd}\n{_tail(check)}"))
     if check:
         return finish("verify-failed", False, (
             f"The build's check still fails:\n{plan_step.verify_cmd}\n"
@@ -518,6 +529,29 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
     if plan_step.verify_cmd:
         setattr(plan_step, "_verified_gate_cmd", plan_step.verify_cmd)
     return finish("verified" if plan_step.verify_cmd else "done", True, "")
+
+
+def _run_the_tests(plan_step, result: str, tools, root: str) -> str:
+    """*result*, or that of a check which does run the tests.
+
+    Adopted even when it fails: a check that runs the tests and fails says
+    more than one that runs none.
+    """
+    from .agent_loop import _verify_call
+    from .evidence import ran_some_tests
+    from .gate_integrity import record_gate_repair
+    from .uncollected_tests import (collecting_commands, ran_no_tests,
+                                    written_tests)
+    if not ran_no_tests(result):
+        return result
+    for reason, cmd in collecting_commands(
+            plan_step.verify_cmd, written_tests(root), root):
+        other = tools.execute_all([_verify_call(cmd)])[0].content or ""
+        if ran_some_tests(other) and not ran_no_tests(other):
+            record_gate_repair(plan_step.verify_cmd, cmd, reason)
+            plan_step.verify_cmd = cmd
+            return other
+    return result
 
 
 def _tail(text: str, limit: int = 2500) -> str:
@@ -542,8 +576,32 @@ def _contract_problem(executor, root: str) -> str:
 def should_fall_back() -> bool:
     """Whether a failed run should be repeated with the ordinary planner."""
     from ..llm.base import out_of_credit_notice
-    return (_run is not None and not out_of_credit_notice()
-            and (bool(_run.snapshot) or not _run.files_before))
+    if (_run is None or out_of_credit_notice()
+            or not (_run.snapshot or not _run.files_before)):
+        return False
+    if _run.empty_check and _still_runs_no_tests(_run.empty_check):
+        log.warning("[Checklist] keeping the build: its check ran no tests, "
+                    "so nothing showed the build to be wrong. It is NOT "
+                    "verified. Check: %s", _run.empty_check)
+        return False
+    return True
+
+
+def _still_runs_no_tests(cmd: str) -> bool:
+    """Asked again, because recovery may have fixed it since."""
+    from ..agent_tools import _no_tests_collected
+    from ..executor import Executor
+    executor = Executor()
+    _, output = executor.run_command(cmd, timeout=180)
+    return _no_tests_collected(cmd, executor.last_exit_code, output)
+
+
+def set_aside_notice() -> str:
+    """Where an earlier build went, for the end of the run, or ""."""
+    if not _set_aside_at:
+        return ""
+    return ("An earlier build of this task did not pass its checks and was "
+            f"replaced by this one. It is kept in {_set_aside_at}")
 
 
 def set_aside(root: str = ".") -> bool:
@@ -552,7 +610,7 @@ def set_aside(root: str = ".") -> bool:
     Moved rather than deleted: the build may be mostly right, and a file the
     user saved during the run would otherwise be lost with it.
     """
-    global _run, _disabled
+    global _run, _disabled, _set_aside_at
     from ..snapshot import _candidates, project_data_dir, restore_snapshot
     if _run is None:
         return False
@@ -575,6 +633,8 @@ def set_aside(root: str = ".") -> bool:
     except OSError as exc:
         log.error("[Checklist] could not undo the build (%s)", exc)
         return False
+    if created:
+        _set_aside_at = dest
     log.warning("[Checklist] the build did not pass its checks. Its %d "
                 "file(s) were moved to %s, and the task starts again with a "
                 "step-by-step plan", len(created), dest)

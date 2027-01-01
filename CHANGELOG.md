@@ -6,6 +6,22 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+### Fixed
+
+- **A working build is no longer thrown away because its check ran no
+  tests.** When a check finds none of the tests that are there, agentchanti
+  now uses a command that does find them. If no test ever ran, the build is
+  kept and reported as not verified. If a build is replaced, the end of the
+  run says where the first one is.
+- **Single quotes work in commands on Windows.** `-p '*test.py'` matched no
+  file, so a check written that way could never pass.
+- **`set NAME=value && ...` no longer adds a space to the value** on Windows,
+  which broke headless pygame runs.
+- **`pip install pygame>=2.5.0` keeps its version limit** instead of creating
+  a file named after it.
+- **Checks that only prove a file imports are sent back**, such as
+  `assert hasattr(main, '__name__')`.
+
 ## 0.14.0 — 2027-01-01
 
 New projects and features are now built from an agreed feature list, in any
