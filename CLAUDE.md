@@ -81,6 +81,23 @@ clean conversation, since carrying every stage resends the project each turn.
 build script or an `index.js`, so no site made of HTML and a script could
 pass, and a shipped contract's failure is final.
 
+**CHECK runs where the build was made** (`gate_directory.in_project_folder`).
+Measured 2027-01-01, two of three django-webapp runs: the check was `python
+manage.py test`, the site was in `spacious_site/`, and the run starts one
+folder up. One model added a second manage.py and broke the real test command;
+the other spent 20 fix turns and 1.1M tokens. When the file a command opens is
+absent here and in exactly one folder below, `cd <folder> &&` is added.
+
+### A Name The User's Tests Use (orchestrator/tested_names.py)
+
+Measured 2027-01-01, "change the theme color to red": the plan renamed `MINT`,
+which an existing test imports, and gated on the name being gone. The next
+step put it back, every test passed, and the rollback undid that and failed
+the run. Before the first step, a demand that such a name be absent is removed
+from an inline Python gate, and the step is told to keep the name. The other
+assertions stay. Left alone when the request mentions the name, or the step
+edits that test. Gates in other languages get only the note.
+
 ### Language Detection (agentchanti/language.py)
 
 Auto-detects project language by scanning file extensions (`detect_language()`) or parsing task keywords (`detect_language_from_task()`). Maps languages to test frameworks via `TEST_FRAMEWORKS` and `language_backend.get_backend()`. Twelve languages have their own backend and command (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Ruby, C#, PHP, Swift, Kotlin), so the Python fallback now applies only when the language is `None` or genuinely unlisted — **not** to TypeScript, which the earlier note gave as its example. `get_backend` does still resolve no aliases, so `golang`, `rs`, `js` and `c#` fall through to Python; detection emits canonical keys, so this is only reachable by a caller passing an alias.

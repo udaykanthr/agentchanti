@@ -376,3 +376,32 @@ def test_an_empty_account_stops_the_run_with_the_plain_message(project):
     after = source[source.index("_checklist.propose("):]
     assert after.index("except OutOfCreditError") < after.index(
         "if _built_from is not None")
+
+
+# ── A check written for the folder the build made ────────────────────────
+
+@pytest.mark.parametrize("files,cmd,expected", [
+    (["site/manage.py"], "python manage.py test",
+     "cd site && python manage.py test"),
+    (["web/package.json"], "npm test", "cd web && npm test"),
+    (["manage.py", "site/manage.py"], "python manage.py test", None),
+    (["a/package.json", "b/package.json"], "npm test", None),
+    (["web/package.json"], "npm --prefix web test", None),
+    (["web/package.json"], "cd web && npm test", None),
+    (["web/node_modules/x/package.json"], "npm test", None),
+    (["tests/test_a.py"], "python -m unittest discover -s tests", None),
+])
+def test_the_folder_is_added_only_when_the_file_is_in_one(
+        project, files, cmd, expected):
+    from agentchanti.orchestrator.gate_directory import in_project_folder
+    for f in files:
+        (project / f).parent.mkdir(parents=True, exist_ok=True)
+        (project / f).write_text("")
+    assert in_project_folder(cmd) == (expected or cmd)
+
+
+def test_the_build_is_checked_from_the_folder_it_made(project):
+    """It was told a correct build failed, and added files to please it."""
+    (ok, _), llm = build(project, write("shop/check.py", OK), "built",
+                         "reviewed", "never asked")
+    assert ok and llm.replies == ["never asked"]

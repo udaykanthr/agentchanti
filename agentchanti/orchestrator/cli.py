@@ -2547,6 +2547,14 @@ def _main_impl():
                         "from agent writes: %s", len(_acc_instruments),
                         ", ".join(sorted(_acc_instruments)))
 
+    if plan_steps_parsed:
+        from .tested_names import keep_tested_names
+        for _ps, _names in keep_tested_names(
+                plan_steps_parsed, getattr(args, "_raw_task", args.task),
+                _pre_existing_tests):
+            if 0 <= _ps.index < len(steps):
+                steps[_ps.index] = _ps.description
+
     # The top-level directories the final plan names as target roots. A
     # sub-project root is otherwise a claim about the ONE tree the run
     # builds, and everything downstream re-roots into it — CMD cwd, gate

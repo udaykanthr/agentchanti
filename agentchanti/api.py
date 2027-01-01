@@ -582,6 +582,10 @@ def _run_task_impl(
         # package manager does the safe, atomic update instead of the LLM write
         # being silently blocked by the protected-file guard.
         plan_steps = reclassify_manifest_steps(plan_steps)
+        from .orchestrator.evidence import snapshot_test_files
+        from .orchestrator.tested_names import keep_tested_names
+        keep_tested_names(plan_steps, getattr(planner, "_user_task", task),
+                          snapshot_test_files(os.getcwd()))
         steps = steps_as_text_list(plan_steps)
         dependencies = steps_dependencies_dict(plan_steps)
 

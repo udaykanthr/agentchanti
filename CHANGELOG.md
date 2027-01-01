@@ -32,6 +32,14 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **A small change no longer breaks a name your tests use.** A plan could
+  rename something nobody asked it to, demand the old name be gone, and then
+  undo the step that repaired your tests. The name is now kept.
+- **A project built in a subfolder is checked from that folder.** Its test
+  command was run one level up, so correct projects were changed until the
+  wrong command passed.
+- **Installing a dev server such as Vite is no longer refused** as if it
+  started one.
 - **Plain websites, canvas games and Node servers can pass the built-in
   JavaScript check.** It required a build script or an `index.js`, so a
   correct site made of HTML, CSS and a script always failed the run.

@@ -25,6 +25,7 @@ benchmarks/results/ab_<timestamp>.json and printed as a table.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -257,8 +258,12 @@ def _build_ca_bundle() -> str | None:
         text = "\n".join(parts)
         # Runs started together share this file. Rewriting it while another
         # one reads it gives that run a broken certificate.
-        if not out.is_file() or out.read_text(encoding="utf-8") != text:
-            out.write_text(text, encoding="utf-8")
+        fresh = out.with_name(f"{out.name}.{os.getpid()}")
+        fresh.write_text(text, encoding="utf-8")
+        try:
+            os.replace(fresh, out)
+        except OSError:             # open in another run, so it is usable
+            fresh.unlink()
         return str(out)
     except Exception as exc:  # pragma: no cover - environment dependent
         print(f"  (CA bundle build failed: {exc} — falling back to "
