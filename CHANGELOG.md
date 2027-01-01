@@ -8,6 +8,18 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Changed
 
+- **New projects and features are built from an agreed feature list.**
+  agentchanti first writes a short checklist of what you asked for plus what
+  a polished version needs (for a game: a start screen, settings, sound,
+  rising difficulty, saved scores), then builds all of it in one
+  conversation and goes back through the list to confirm each item can be
+  reached. Large projects are built in stages. In an existing project,
+  extras stay inside the feature you asked for and your existing tests are
+  read-only. Say "simple", "minimal" or "only" for just the basics. Fixes,
+  refactors and small edits are planned step by step as before, and so is
+  any build that cannot pass its checks: its files are moved to
+  `~/.agentchanti/projects/<name>-<id>/set-aside/` and the task starts
+  again.
 - **The undo is kept outside the project.** Snapshots for `agentchanti
   --restore` now live in `~/.agentchanti/projects/<name>-<id>/` instead of
   `.agentchanti/snapshots/`, so a command that empties the project folder
@@ -20,6 +32,28 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **Undoing a run and trying again really tries again.** `--restore` put the
+  files back but kept the saved progress, so the next run skipped the step
+  that made the change and reported success. Restoring now clears it, and a
+  resumed run redoes a step whose work is no longer in the project.
+- **Saved progress is used only for the request it came from.** With `--auto`,
+  a new request after a failed run could continue the old one.
+- **A small change no longer breaks a name your tests use.** A plan could
+  rename something nobody asked it to, demand the old name be gone, and then
+  undo the step that repaired your tests. The name is now kept.
+- **A project built in a subfolder is checked from that folder.** Its test
+  command was run one level up, so correct projects were changed until the
+  wrong command passed.
+- **Installing a dev server such as Vite is no longer refused** as if it
+  started one.
+- **Plain websites, canvas games and Node servers can pass the built-in
+  JavaScript check.** It required a build script or an `index.js`, so a
+  correct site made of HTML, CSS and a script always failed the run.
+- **A JavaScript project's own test script is used.** A Vite app tested with
+  `node --test` was run through Vitest, which finds no tests in such files,
+  so working tests were rewritten and the run failed.
+- **A command that only mentions "shutdown" is no longer refused.** The
+  safety check matched the word inside a printed message.
 - **A Django site's forgot-password form is now submitted, not just
   opened.** A site could pass every check and crash for any registered user
   who asked for a reset, because the page the email links to was never

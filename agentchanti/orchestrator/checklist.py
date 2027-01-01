@@ -1,0 +1,581 @@
+"""Build a new project or feature from an agreed checklist.
+
+The planner splits a request into many small steps, each run as its own
+conversation that cannot see the others. Measured 2026-12-31 on "implement a
+2d snake game using pygame with production ready features": the plan never
+named a start screen, difficulty, sound or rising speed, so every check
+passed without them, and 10 separate conversations cost three times the
+output of one. Asking for the feature list first, then building it in one
+conversation that goes back through the list, produced all four in 3 of 3.
+
+`propose` writes the checklist and returns one CODE step per stage, so wave
+snapshots, the gate ledger, checkpoints, recovery and the evidence check all
+apply unchanged. `run_build_step` runs a stage. When the run fails, the CLI
+calls `set_aside` and starts again with the ordinary planner.
+
+Fixes, refactors and small edits are not offered to it, and the model can
+decline a request that slips through.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from collections import Counter
+
+from ..cli_display import log
+from ..llm.chat_types import Message
+from .plan_step import PlanStep
+
+BUILD_TURNS = 40
+REVIEW_TURNS = 12
+FIX_TURNS = 10
+FIX_ROUNDS = 2
+READ_TURNS = 6
+
+#: What `_main_impl` returns to ask for a second run with the planner.
+FALLBACK = "checklist-fallback"
+
+SYSTEM = """You are a coding agent. You agree a feature checklist, then build every item on it in one continuous session, using the tools provided.
+- Keep the design small and direct: a few cohesive files, no unused code. Everything you write must be reachable by the user.
+- Write several files in one turn when you can. Do not re-read files you just wrote.
+- Work in the project folder itself, not in a new folder inside it.
+- Any command you run must end by itself. Start a window or a server only in a headless mode or with a time limit.
+- In a new project, include a short README, a dependency file if one is needed, and a focused test suite for the core logic. Write them for the framework's own test runner if it has one. The plain test command, run in the project folder with no path, must find them (plain `unittest` needs a tests/__init__.py).
+- In an existing project, follow its structure and style. Do not edit its existing tests; add new ones beside them.
+- Run the tests and start the app before finishing. Fix what fails. Delete any scratch files you made for checking.
+- An outside address written from memory may be wrong. Request each image, script or font you link to once, and replace any that does not answer 200.
+- Finish with a short plain-text summary and no tool calls."""
+
+_ASK = """Reply with the checklist only: no code.
+
+If the request is a question, a bug fix, a refactor, a change to a few lines, tests for existing code, a command to run, or work inside an external application, reply with exactly one line instead: SKIP: <reason>
+
+LANGUAGE: the programming language, in one word.
+FEATURES: numbered items, one line each, saying what the user sees or does. First everything the request asks for, keeping its exact numbers and names. {extras}
+INTERFACE: the entry file, and for the core logic (usable without a display or a server) the file, class or function, arguments, methods and attributes with exact names, types and behaviour, precise enough for someone else to write tests from.
+STAGES: one line per stage, as "1: items 1-6". Use a single stage unless there are more than 12 items or several separate parts such as a server and a web page. Each stage must work and be testable by itself.
+CHECK: one shell command that builds the project if it has a build and runs every one of its own tests, including those later stages add: name their folder or a pattern such as tests/*.test.js, not single files. It must exit 0 only when they pass. If the request names a test command, use exactly that one; otherwise the framework's own, if it has one. It starts in the current folder, so begin with `cd <folder> &&` if the project is built inside another. Dependencies are already installed when it runs."""
+
+_EXTRAS_NEW = (
+    "Then what makes this kind of product feel polished, at least one item "
+    "for each of these that it can have: how it starts, what users can "
+    "adjust, feedback on their actions (visual, and sound in a game), how it "
+    "progresses or gets harder over time, what it saves, how it ends or "
+    "restarts. Add nothing when the request is for a single function or a "
+    "short script, or says simple, minimal or only. No accounts, paid "
+    "services or extra frameworks unless the request asks, and nothing it "
+    "rules out.")
+_EXTRAS_FEATURE = (
+    "Then only what this feature itself needs to feel finished, such as empty, "
+    "loading and error states, a way to undo or clear, and keyboard use. Do "
+    "not add other features, pages or settings, change behaviour the request "
+    "does not mention, or add a framework. Nothing extra when the request "
+    "says simple, minimal or only.")
+
+_REVIEW = (
+    "Now go through FEATURES items {items}. For each one, find where the "
+    "running program does it and how the user reaches it, starting from "
+    "launch. Build or connect anything missing or unreachable, and check that "
+    "text fits inside the window or page. Then reply with one line per item: "
+    "number, file and function, how the user reaches it.")
+
+
+# ── State for one run ────────────────────────────────────────────────────
+
+class _Run:
+    """What `propose` leaves for the build and for a fallback."""
+
+    def __init__(self) -> None:
+        self.messages: list = []       # the checklist conversation
+        self.files_before: set = set()
+        self.snapshot = ""             # the copy taken before this run
+        self.new_project = False
+        self.contract: "threading.Thread | None" = None
+        self.contract_dir = ""
+        self.contract_digest = ""
+        self.protected: set = set()
+
+
+_run: "_Run | None" = None
+_disabled = False
+
+
+def reset() -> None:
+    """Forget the previous run; the next one may use a checklist again."""
+    global _run, _disabled
+    _run, _disabled = None, False
+
+
+def active() -> bool:
+    return _run is not None
+
+
+# ── Checklist ────────────────────────────────────────────────────────────
+
+# `get_backend` resolves no aliases, so these must be the names it knows.
+_LANGUAGE_NAMES = {"c++": "cpp", "c#": "csharp", "golang": "go",
+                   "js": "javascript", "ts": "typescript", "node": "javascript",
+                   "py": "python",
+                   # A plain site: the shipped JavaScript contract judges it.
+                   "html": "javascript", "css": "javascript"}
+_HEADINGS = ("LANGUAGE", "FEATURES", "INTERFACE", "STAGES", "CHECK")
+_HEADING_RE = re.compile(
+    r"^[ \t]*[#*]*[ \t]*(" + "|".join(_HEADINGS) + r")[ \t]*[*]*[ \t]*:?[ \t]*"
+    r"[*]*[ \t]*(.*)$", re.MULTILINE)
+_ITEM_RE = re.compile(r"^\s*[*-]?\s*\**(\d+)[.)]\**\s+(.+)$", re.MULTILINE)
+_STAGE_RE = re.compile(r"^\D{0,12}\d+\W+(.*)$")
+_RANGE_RE = re.compile(r"(\d+)\s*(?:[-–—]|to|through)\s*(\d+)|(\d+)")
+
+
+def _sections(text: str) -> dict:
+    found = list(_HEADING_RE.finditer(text or ""))
+    out: dict = {}
+    for i, m in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(text)
+        out.setdefault(m.group(1), (m.group(2) + text[m.end():end]).strip())
+    return out
+
+
+def _stages(text: str, items: list) -> list:
+    """Item numbers per stage. Every item lands in exactly one stage."""
+    stages, seen = [], set()
+    for line in (text or "").splitlines():
+        m = _STAGE_RE.match(line.strip())
+        if not m:
+            continue
+        # Only the item list, not numbers in a description after it.
+        listed = re.split(r"\s[-–—(]\s?|[;:]\s", re.sub(
+            r"^.*?items?\s*:?\s*", "", m.group(1), flags=re.I))[0]
+        chosen = []
+        for a, b, one in _RANGE_RE.findall(listed):
+            for n in (range(int(a), int(b) + 1) if a else [int(one)]):
+                if n in items and n not in seen:
+                    seen.add(n)
+                    chosen.append(n)
+        if chosen:
+            stages.append(chosen)
+    if len(stages) < 2:
+        return [list(items)]
+    stages[-1].extend(n for n in items if n not in seen)
+    return stages
+
+
+def _command(text: str) -> "str | None":
+    for line in (text or "").splitlines():
+        line = line.strip().strip("`").strip()
+        if line and not line.lower().startswith(("bash", "sh", "powershell")):
+            return line
+    return None
+
+
+def parse(text: str) -> "dict | None":
+    """The checklist as data, or None when it cannot be used."""
+    parts = _sections(text)
+    features = {int(n): line.strip() for n, line in
+                _ITEM_RE.findall(parts.get("FEATURES", ""))}
+    if not features or not parts.get("INTERFACE"):
+        return None
+    named = re.match(r"[A-Za-z+#]+", parts.get("LANGUAGE", "").strip("`* "))
+    language = named.group(0).lower() if named else ""
+    return {
+        "features": features,
+        "stages": _stages(parts.get("STAGES", ""), sorted(features)),
+        "check": _command(parts.get("CHECK", "")),
+        "language": _LANGUAGE_NAMES.get(language, language),
+        "spec": text.strip(),
+    }
+
+
+def _usable_check(cmd: "str | None", language: "str | None") -> "str | None":
+    """The checklist's own check, unless it cannot run or is destructive."""
+    from .gate_safety import destructive_reason
+    from .plan_step import unrunnable_gate_reason
+    if not cmd:
+        return None
+    why = destructive_reason(cmd) or unrunnable_gate_reason(cmd)
+    if why:
+        log.warning("[Checklist] not using its check (%s): %s", why, cmd)
+        return None
+    return cmd
+
+
+def eligible(task: str, new_project: bool, cfg, llm_client) -> bool:
+    """Whether to ask for a checklist at all. The model can still decline."""
+    from ..agents.planner import _classify_task_intent
+    from .agent_loop import agent_loop_enabled
+    if _disabled or not agent_loop_enabled(cfg, llm_client):
+        return False
+    return new_project or _classify_task_intent(task) in ("feature", "general")
+
+
+def propose(task: str, llm_client, *, new_project: bool,
+            language: "str | None",
+            project_context: str = "", external_tools: str = "",
+            tools=None, root: str = ".", snapshot: "str | None" = None,
+            ) -> "tuple[list[PlanStep], dict] | None":
+    """Ask for the checklist and turn it into steps, or None to plan as usual."""
+    global _run
+    from .agent_loop import _READ_ONLY_TOOLS, _platform_note
+    state = "This is a new project." if new_project else "This is an existing project."
+    known = ("" if new_project and not project_context
+             else f"\n\nProject files:\n{project_context}")
+    messages = [
+        Message(role="system", content=SYSTEM),
+        Message(role="user", content=(
+            f"Task: {task}\n\n{state} Language: "
+            f"{language or 'not given; choose what suits it best'}\n"
+            f"{_platform_note()}{known}"
+            + (f"\n\n{external_tools}" if external_tools else "") + "\n\n"
+            + _ASK.format(extras=_EXTRAS_NEW if new_project
+                          else _EXTRAS_FEATURE)
+            + ("" if new_project else
+               "\n\nRead the code this feature touches first, then reply."))),
+    ]
+    reading = [] if new_project or tools is None else [
+        d for d in tools.definitions() if d.name in _READ_ONLY_TOOLS]
+    text = ""
+    for turn in range(READ_TURNS + 1):
+        offered = reading if reading and turn < READ_TURNS else None
+        reply = llm_client.chat(messages, tools=offered)
+        messages.append(reply.to_message())
+        if reply.has_tool_calls and offered:
+            messages.extend(tools.execute_all(
+                reply.tool_calls, allowed={d.name for d in offered}))
+            continue
+        text = (reply.text or "").strip()
+        break
+    if re.match(r"\W*SKIP\b", text):
+        log.info("[Checklist] not used: %s", text[:200])
+        return None
+    found = parse(text)
+    if found is None:
+        log.warning("[Checklist] the reply was not a usable checklist "
+                    "(%d chars) — planning as usual", len(text))
+        return None
+
+    from ..snapshot import _candidates
+    _run = _Run()
+    _run.messages = messages
+    _run.new_project = new_project
+    _run.files_before = set(_candidates(root)[0])
+    _run.snapshot = snapshot or ""
+    total = len(found["stages"])
+    check = _usable_check(found["check"], found["language"] or language)
+    steps = []
+    for i, items in enumerate(found["stages"]):
+        wanted = "\n".join(f"  {n}. {found['features'][n]}" for n in items)
+        label = "Build" if total == 1 else f"Build stage {i + 1} of {total}"
+        steps.append(PlanStep(
+            id=f"{i + 1}.1", step_type="CODE", index=i,
+            description=f"{label}:\n{wanted}",
+            depends_on=[f"{i}.1"] if i else [],
+            verify_cmd=check,
+            checklist={"spec": found["spec"], "items": items, "stage": i + 1,
+                       "stages": total, "new_project": new_project}))
+    log.info("[Checklist] %d feature(s) in %d stage(s), check: %s\n%s",
+             len(found["features"]), total, check, found["spec"])
+    return steps, found
+
+
+# ── The independent test, written while the build runs ───────────────────
+
+# Sampled 2027-01-01 against three finished games: 3 of 12 tests written
+# without this set a scenario up wrongly and failed correct code, 0 of 12 with
+# it, at a similar number of assertions.
+_SCENARIOS = """
+
+HOW TO WRITE THE SCENARIOS
+The specification is exact, so a wrong expected value in your test fails correct code. Prefer short scenarios: reach a state in as few steps as possible, and compare with values read from the object just before the step instead of positions you worked out yourself. Before answering, trace every scenario step by step against the specification, including which cells or items are occupied after each step, and drop a scenario you cannot trace with certainty. Never search or replay a whole session to reach a rare state."""
+
+
+def start_contract(task: str, root: str, llm_client, language: str,
+                   identity_task: "str | None") -> bool:
+    """Write the acceptance test in the background. Python only.
+
+    It goes to a separate folder, so the build cannot read it and shape the
+    code to it. Other languages have a shipped contract, which costs nothing
+    and is seeded the ordinary way.
+    """
+    from . import acceptance_seed as seed
+    if _run is None or (language or "").lower() not in ("python", "py"):
+        return False
+    path = os.path.join(root, seed.SEED_BASENAME)
+    state = seed.seed_state(path)
+    if (_run.new_project and state is not None
+            and seed._fingerprint(state[2]) == state[1]):
+        # Ours, unedited, and written for an earlier checklist whose names
+        # this build will not use.
+        os.remove(path)
+    if not seed._should_seed(identity_task or task, root, path):
+        return True                      # what is there already stands
+    _run.contract_dir = tempfile.mkdtemp(prefix="agentchanti-contract-")
+    task += _SCENARIOS
+    client = copy.copy(llm_client)       # it keeps per-call state
+
+    def write() -> None:
+        try:
+            seed.seed_acceptance_tests(task, _run.contract_dir, client,
+                                       language=language,
+                                       identity_task=identity_task)
+        except Exception as exc:         # never fail a run over this
+            log.warning("[AcceptanceSeed] skipped (%s: %s) — this run has no "
+                        "seeded independent evidence", type(exc).__name__, exc)
+
+    _run.contract = threading.Thread(target=write, name="contract",
+                                     daemon=True)
+    _run.contract.start()
+    return True
+
+
+def _install_contract(root: str) -> "str | None":
+    """Copy the finished test into the project; its name, or None."""
+    from . import acceptance_seed as seed
+    from .evidence import _digest
+    if _run is None or _run.contract is None:
+        return None
+    _run.contract.join()
+    _run.contract = None
+    written = os.path.join(_run.contract_dir, seed.SEED_BASENAME)
+    if not os.path.isfile(written):
+        shutil.rmtree(_run.contract_dir, ignore_errors=True)
+        return None
+    target = os.path.join(root, seed.SEED_BASENAME)
+    shutil.copyfile(written, target)
+    shutil.rmtree(_run.contract_dir, ignore_errors=True)
+    seed._remember_seed_bytes(target)
+    _run.contract_digest = _digest(target) or ""
+    return seed.SEED_BASENAME
+
+
+def record_contract(pre_existing: dict, root: str, last: bool) -> None:
+    """Count the test as evidence the build did not write.
+
+    Also called when the build failed before installing it, so a recovered
+    step is still judged by it. Not before the *last* stage, or a later one
+    could read it.
+    """
+    from .acceptance_seed import SEED_BASENAME
+    if _run is None or not last:
+        return
+    _install_contract(root)
+    if _run.contract_digest:
+        pre_existing[SEED_BASENAME] = _run.contract_digest
+        _run.contract_digest = ""
+
+
+def protect_tests(paths) -> None:
+    """Test files that were here before the run; the build may not edit them."""
+    if _run is not None:
+        _run.protected = set(paths or ())
+
+
+# ── Building ─────────────────────────────────────────────────────────────
+
+def protected_tests() -> set:
+    return set(_run.protected) if _run else set()
+
+
+def _opening(plan_step, step_text: str, task: str, tools) -> list:
+    """The conversation to build in.
+
+    The first stage continues the one that wrote the checklist. Later stages,
+    and a resumed run, start clean: carrying every earlier stage would resend
+    the whole project on each turn.
+    """
+    from .agent_loop import _platform_note, _preload_listing
+    info = plan_step.checklist
+    items = ", ".join(str(n) for n in info["items"])
+    only = ("" if info["stages"] == 1 else
+            f" Build only this stage now, items {items}, and leave the rest "
+            "for later stages. Leave the project working and its check passing.")
+    check = (f"\nThis must exit 0 when you are done: {plan_step.verify_cmd}"
+             if plan_step.verify_cmd else "")
+    if info["stage"] == 1 and _run is not None and _run.messages:
+        messages, _run.messages = _run.messages, []
+        messages.append(Message(role="user", content=(
+            "Agreed. Build it now, following the interface exactly."
+            f"{only}\n\n{step_text}{check}")))
+        return messages
+    return [
+        Message(role="system", content=SYSTEM),
+        Message(role="user", content=(
+            f"Task: {task}\n\n{_platform_note()}\n\nThe agreed checklist:\n"
+            f"{info['spec']}\n\n{_preload_listing(tools)}\n\n"
+            "Read the existing files you need, then build, following the "
+            f"interface exactly.{only}\n\n{step_text}{check}")),
+    ]
+
+
+def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
+                   executor, *, display=None, step_idx: int = 0,
+                   root: str = ".") -> "tuple[bool, str]":
+    """Build one stage, go back through its items, then check it.
+
+    Returns the `(success, error)` pair every step handler returns. A failure
+    goes to the ordinary recovery loop, which can also escalate.
+    """
+    from .agent_loop import (_TOKEN_LIMIT_REASONS, _record_loop_run,
+                             _verify_call, verify_passed)
+    from .acceptance_seed import SEED_BASENAME
+    from .gate_directory import in_project_folder
+    info = plan_step.checklist
+    tools.protect_acceptance_files(
+        [SEED_BASENAME, *(_run.protected if _run else ())])
+    messages = _opening(plan_step, step_text, task, tools)
+    used: Counter = Counter()
+    turns = 0
+
+    def talk(limit: int, phase: str) -> str:
+        """Run until the model stops calling tools; its last reply."""
+        nonlocal turns
+        for turn in range(1, limit + 1):
+            turns += 1
+            reply = llm_client.chat(messages, tools=tools.definitions())
+            if reply.has_tool_calls:
+                names = ", ".join(c.name for c in reply.tool_calls)
+                used.update(c.name for c in reply.tool_calls)
+                log.info("[Checklist] step %d %s turn %d/%d: %s",
+                         step_idx + 1, phase, turn, limit, names)
+                if display is not None:
+                    display.step_info(step_idx, f"{phase} {turn}/{limit}: {names}")
+                messages.append(reply.to_message())
+                messages.extend(tools.execute_all(reply.tool_calls))
+                continue
+            if (reply.stop_reason or "").lower() in _TOKEN_LIMIT_REASONS:
+                messages.append(Message(role="assistant", content=(
+                    (reply.text or "")[:400] + "\n[... cut off]")))
+                messages.append(Message(role="user", content=(
+                    "Your reply was cut off before you called a tool, so "
+                    "nothing was written. Call write_file with the file's "
+                    "content, one large file per turn.")))
+                continue
+            messages.append(reply.to_message())
+            return (reply.text or "").strip()
+        log.warning("[Checklist] step %d: %s used all %d turns",
+                    step_idx + 1, phase, limit)
+        return ""
+
+    def finish(outcome: str, ok: bool, detail: str) -> "tuple[bool, str]":
+        _record_loop_run(step_idx, turns, used, outcome, False)
+        return ok, detail
+
+    talk(BUILD_TURNS, "Building")
+    if not (used["write_file"] or used["edit_file"] or used["run_command"]):
+        return finish("no-tools", False,
+                      "The build wrote no files and ran no commands.")
+    messages.append(Message(role="user", content=_REVIEW.format(
+        items=", ".join(str(n) for n in info["items"]))))
+    log.info("[Checklist] step %d review:\n%s", step_idx + 1,
+             talk(REVIEW_TURNS, "Reviewing"))
+
+    last = info["stage"] == info["stages"]
+    check, contract = "", ""
+    shown = ""
+    for attempt in range(FIX_ROUNDS + 1):
+        problems = []
+        check = ""
+        if plan_step.verify_cmd:
+            plan_step.verify_cmd = in_project_folder(
+                plan_step.verify_cmd, root)
+            check = tools.execute_all(
+                [_verify_call(plan_step.verify_cmd)])[0].content or ""
+            if verify_passed(check):
+                check = ""
+            else:
+                problems.append(f"The project's check fails.\n"
+                                f"{plan_step.verify_cmd}\n{_tail(check)}")
+        contract = _contract_problem(executor, root) if last else ""
+        if contract:
+            problems.append(
+                f"{SEED_BASENAME} was written separately, from the checklist, "
+                "and is read-only for you. It fails. Fix the project where "
+                "this shows a real problem; if the test itself is wrong, say "
+                f"so and leave the project as it is.\n{_tail(contract)}")
+        # Without timings, which differ between two identical failures.
+        now = re.sub(r"\d+(\.\d+)?\s?m?s\b", "", "\n\n".join(problems))
+        if not problems or attempt == FIX_ROUNDS or now == shown:
+            break                        # unchanged: asking again won't help
+        shown = now
+        log.info("[Checklist] step %d: %d problem(s), fix round %d/%d",
+                 step_idx + 1, len(problems), attempt + 1, FIX_ROUNDS)
+        messages.append(Message(role="user", content="\n\n".join(problems)))
+        talk(FIX_TURNS, "Fixing")
+    if check:
+        return finish("verify-failed", False, (
+            f"The build's check still fails:\n{plan_step.verify_cmd}\n"
+            f"{_tail(check)}"))
+    if contract:
+        # A test this run generated cannot convict the code by itself. The
+        # evidence check reports it at the end, as for any seeded contract.
+        log.warning("[Checklist] step %d: the generated acceptance test "
+                    "still fails", step_idx + 1)
+    if plan_step.verify_cmd:
+        setattr(plan_step, "_verified_gate_cmd", plan_step.verify_cmd)
+    return finish("verified" if plan_step.verify_cmd else "done", True, "")
+
+
+def _tail(text: str, limit: int = 2500) -> str:
+    """The end of *text*, where test runners put the failure."""
+    text = text or ""
+    return text if len(text) <= limit else "...\n" + text[-limit:]
+
+
+def _contract_problem(executor, root: str) -> str:
+    """Output of the generated test when it fails, else an empty string."""
+    from .acceptance_seed import SEED_BASENAME, _run_contract, seed_state
+    _install_contract(root)
+    path = os.path.join(root, SEED_BASENAME)
+    if not (os.path.isfile(path) and seed_state(path) is not None):
+        return ""
+    ok, output = _run_contract(executor, root)[:2]
+    return "" if ok else (output or "it failed without output")
+
+
+# ── Starting again with the planner ──────────────────────────────────────
+
+def should_fall_back() -> bool:
+    """Whether a failed run should be repeated with the ordinary planner."""
+    from ..llm.base import out_of_credit_notice
+    return (_run is not None and not out_of_credit_notice()
+            and (bool(_run.snapshot) or not _run.files_before))
+
+
+def set_aside(root: str = ".") -> bool:
+    """Put the project back as it was, keeping what was built elsewhere.
+
+    Moved rather than deleted: the build may be mostly right, and a file the
+    user saved during the run would otherwise be lost with it.
+    """
+    global _run, _disabled
+    from ..snapshot import _candidates, project_data_dir, restore_snapshot
+    if _run is None:
+        return False
+    before, snapshot = _run.files_before, _run.snapshot
+    _run, _disabled = None, True
+    created = [f for f in _candidates(root)[0] if f not in before]
+    dest = os.path.join(project_data_dir(root), "set-aside",
+                        time.strftime("%Y%m%d_%H%M%S"))
+    try:
+        for rel in created:
+            target = os.path.join(dest, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.move(os.path.join(root, rel), target)
+        if before:
+            ok, detail = restore_snapshot(root, snapshot)
+            if not ok:
+                log.error("[Checklist] could not restore the project: %s",
+                          detail)
+                return False
+    except OSError as exc:
+        log.error("[Checklist] could not undo the build (%s)", exc)
+        return False
+    log.warning("[Checklist] the build did not pass its checks. Its %d "
+                "file(s) were moved to %s, and the task starts again with a "
+                "step-by-step plan", len(created), dest)
+    return True

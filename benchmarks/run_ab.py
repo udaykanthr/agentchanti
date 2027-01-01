@@ -25,6 +25,7 @@ benchmarks/results/ab_<timestamp>.json and printed as a table.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -254,7 +255,15 @@ def _build_ca_bundle() -> str | None:
                         parts.append(ssl.DER_cert_to_PEM_cert(cert))
         out = REPO_ROOT / "benchmarks" / "results" / "ca_bundle.pem"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("\n".join(parts), encoding="utf-8")
+        text = "\n".join(parts)
+        # Runs started together share this file. Rewriting it while another
+        # one reads it gives that run a broken certificate.
+        fresh = out.with_name(f"{out.name}.{os.getpid()}")
+        fresh.write_text(text, encoding="utf-8")
+        try:
+            os.replace(fresh, out)
+        except OSError:             # open in another run, so it is usable
+            fresh.unlink()
         return str(out)
     except Exception as exc:  # pragma: no cover - environment dependent
         print(f"  (CA bundle build failed: {exc} — falling back to "

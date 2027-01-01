@@ -2120,6 +2120,10 @@ def build_step_tools(executor, memory, kb_context_builder=None,
     # it. Retrying until green makes rewriting the contract the cheapest
     # path to green, so this must hold before that loop exists.
     tools.protect_acceptance_files(getattr(memory, "_acceptance_files", None))
+    # A checklist build may not edit the user's tests, and neither may the
+    # repair loops that run after it.
+    from .checklist import protected_tests
+    tools.protect_acceptance_files(protected_tests())
     # The MCP bridge rides on FileMemory for the same reason and by the same
     # route: one session has to outlive a single step, while this object is
     # built per step. Attached rather than constructed here because starting

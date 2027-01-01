@@ -46,6 +46,75 @@ Both paths share the same execution engine in `orchestrator/pipeline.py`.
    - **TEST**: TesterAgent generates tests -> runs them -> Coder fixes failures
 5. `orchestrator/diagnosis.py` handles failure analysis and auto-fix, driven by `_run_diagnosis_loop` (see **Diagnosis Loop** below for what it keeps and what it ships)
 
+### Building From A Feature List (orchestrator/checklist.py)
+
+Measured 2026-12-31 on the user's snake prompt: the plan never named a start
+screen, difficulty, sound or rising speed, so every check passed without them,
+and 10 separate conversations cost three times Codex's output tokens. A new
+project or feature is now built from a checklist instead of a plan.
+
+`propose` replaces `pre_analyze` and the planner. One call returns LANGUAGE,
+FEATURES, INTERFACE, STAGES and CHECK, or `SKIP:` for work it does not suit.
+Each stage becomes one CODE `PlanStep` with `checklist` set and CHECK as its
+`verify:`, so snapshots, the ledger, recovery, checkpoints and evidence apply
+unchanged. `run_build_step` builds in the conversation that wrote the list,
+then goes back through the items, then runs CHECK and the contract, with at
+most two fix rounds and none for an unchanged failure. A later stage starts a
+clean conversation, since carrying every stage resends the project each turn.
+
+- **The contract is written while the build runs**, in another folder, and
+  copied in after the last stage, so the build cannot shape code to it. It is
+  written from the checklist's INTERFACE, which is what lets it name the real
+  API. Python only; other languages have shipped contracts. A failing one is
+  shown to the build once and still cannot convict.
+- **A failed run starts again with the planner.** `_main_impl` returns
+  `FALLBACK` after `set_aside` has moved the new files to the project's data
+  folder and restored the old ones. Never without an undo, with an empty
+  account, or over budget. `api.py` does the same.
+- **Extras are prompt text, not code**: `_EXTRAS_NEW` lists areas a product
+  can cover, `_EXTRAS_FEATURE` keeps them inside the feature. Softer wording
+  ("use only what fits") lost sound and rising speed on the first live run.
+- **The language is passed on only when it is known.** Handed the default
+  guess, "a website for a bakery" came back as a Python server.
+
+`js_build_contract.mjs` had to learn about plain sites first: it asked for a
+build script or an `index.js`, so no site made of HTML and a script could
+pass, and a shipped contract's failure is final.
+
+**CHECK runs where the build was made** (`gate_directory.in_project_folder`).
+Measured 2027-01-01, two of three django-webapp runs: the check was `python
+manage.py test`, the site was in `spacious_site/`, and the run starts one
+folder up. One model added a second manage.py and broke the real test command;
+the other spent 20 fix turns and 1.1M tokens. When the file a command opens is
+absent here and in exactly one folder below, `cd <folder> &&` is added.
+
+**The prompt names no runner as an example.** A hint that mentioned `python -m
+unittest` made 3 of 8 Django checklists use it instead of manage.py, and one
+run then needed two conflicting test setups and started over (722k tokens).
+Asking for the framework's own runner gave manage.py in 16 of 16.
+
+### A Name The User's Tests Use (orchestrator/tested_names.py)
+
+Measured 2027-01-01, "change the theme color to red": the plan renamed `MINT`,
+which an existing test imports, and gated on the name being gone. The next
+step put it back, every test passed, and the rollback undid that and failed
+the run. Before the first step, a demand that such a name be absent is removed
+from an inline Python gate, and the step is told to keep the name. The other
+assertions stay. Left alone when the request mentions the name, or any step
+updates that test. Gates in other languages get only the note.
+
+### Saved Progress Is A Claim About The Files (checkpoint.py)
+
+Measured 2027-01-01: a failed run was undone with `--restore` and the request
+typed again. The resume skipped the step that changes the colour, every test
+passed over the original file, and the run reported success with independent
+evidence, having changed nothing. `--restore` now clears the checkpoint, and
+`first_undone_step` resumes at a completed step whose file is gone, or has
+changed since with its check now red. An edit that keeps the check green is
+the user's. `raw_task` is saved because `task` has the plan's analysis added:
+`--auto` resumed any checkpoint it found, whatever had been asked. An explicit
+`--resume` still does.
+
 ### Language Detection (agentchanti/language.py)
 
 Auto-detects project language by scanning file extensions (`detect_language()`) or parsing task keywords (`detect_language_from_task()`). Maps languages to test frameworks via `TEST_FRAMEWORKS` and `language_backend.get_backend()`. Twelve languages have their own backend and command (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Ruby, C#, PHP, Swift, Kotlin), so the Python fallback now applies only when the language is `None` or genuinely unlisted — **not** to TypeScript, which the earlier note gave as its example. `get_backend` does still resolve no aliases, so `golang`, `rs`, `js` and `c#` fall through to Python; detection emits canonical keys, so this is only reachable by a caller passing an alias.

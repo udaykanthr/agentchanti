@@ -15,7 +15,8 @@ def save_checkpoint(filepath: str, task: str, steps: list[str],
                     display_state: dict | None = None,
                     dependencies: dict[int, set[int]] | None = None,
                     plan_steps: list | None = None,
-                    project_context=None) -> None:
+                    project_context=None,
+                    raw_task: str | None = None) -> None:
     """Persist current pipeline state to *filepath* as JSON.
 
     *plan_steps*, if provided, should be a list of PlanStep objects (or
@@ -26,6 +27,9 @@ def save_checkpoint(filepath: str, task: str, steps: list[str],
     *project_context*, if provided, should be a ProjectContext object
     (or anything with a ``.to_dict()`` method) so that the analysis
     phase can be skipped on resume.
+
+    *raw_task* is what the user typed. *task* has the plan's own analysis
+    added, so it cannot say whether a later request is the same one.
     """
     state = {
         "task": task,
@@ -35,6 +39,8 @@ def save_checkpoint(filepath: str, task: str, steps: list[str],
         "step_results": {str(k): v for k, v in step_results.items()},
         "language": language,
     }
+    if raw_task is not None:
+        state["raw_task"] = raw_task
     if dependencies is not None:
         state["dependencies"] = {str(k): list(v) for k, v in dependencies.items()}
     if display_state is not None:
@@ -85,3 +91,59 @@ def clear_checkpoint(filepath: str) -> None:
             os.remove(filepath)
     except OSError:
         pass
+
+
+def same_request(state: dict, task: str | None) -> bool:
+    """Whether *state* was saved by a run of this request.
+
+    True when it cannot be told: no task given, or an older checkpoint.
+    """
+    saved = state.get("raw_task")
+    if not (saved and task):
+        return True
+    return " ".join(saved.split()) == " ".join(task.split())
+
+
+def _on_disk(rel: str) -> str | None:
+    try:
+        with open(rel, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def refresh_files(files: dict[str, str]) -> dict[str, str]:
+    """The saved files as they are on disk now, without any since removed."""
+    now = {rel: _on_disk(rel) for rel in files}
+    return {rel: text for rel, text in now.items() if text is not None}
+
+
+def first_undone_step(plan_steps: list, start_from: int,
+                      saved_files: dict[str, str], gate_passes) -> int:
+    """The step to resume at, at most *start_from*.
+
+    "Completed" was true of the files as they were then. Measured 2027-01-01:
+    a failed run was undone with `--restore` and the request typed again. The
+    resume skipped the step that changes the colour, every test passed over
+    the original file, and the run reported success having changed nothing.
+
+    A step is redone when a file it wrote is gone, or has changed since and
+    its check (`gate_passes(cmd)`) no longer passes. An edit that keeps the
+    check green is the user's own and is left alone.
+    """
+    from .paths import norm_rel_path
+    saved = {norm_rel_path(k): v for k, v in (saved_files or {}).items()}
+    for step in sorted(plan_steps or (), key=lambda s: s.index):
+        if not 0 <= step.index < start_from:
+            continue
+        # A target never saved was never written, so it proves nothing.
+        written = [t for t in map(norm_rel_path, step.target_files or ())
+                   if t in saved]
+        now = {t: _on_disk(t) for t in written}
+        if any(text is None for text in now.values()):
+            return step.index
+        if (step.verify_cmd
+                and any(now[t].splitlines() != saved[t].splitlines() for t in written)
+                and not gate_passes(step.verify_cmd)):
+            return step.index
+    return start_from

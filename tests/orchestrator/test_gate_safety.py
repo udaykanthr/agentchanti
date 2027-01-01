@@ -187,3 +187,13 @@ class TestLedgerRefusesToRecord:
         ledger.record(INCIDENT_GATE, "1.1")
         ledger.record("python -m unittest", "2.1")
         assert list(ledger.gates()) == ["python -m unittest"]
+
+
+@pytest.mark.parametrize("cmd,refused", [
+    ("shutdown /s", True), ("make && sudo reboot", True),
+    ("python -c \"import os; os.system('reboot')\"", True),
+    ("python -c \"print('startup and shutdown successful')\"", False),
+    ("python -c \"import app; app.shutdown()\"", False),
+])
+def test_shutdown_is_refused_as_a_command_not_as_a_word(cmd, refused):
+    assert bool(destructive_reason(cmd)) is refused

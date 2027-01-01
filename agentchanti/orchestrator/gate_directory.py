@@ -30,6 +30,51 @@ _SKIP_DIRS = frozenset({
 
 # ── Which directory a gate was written for ────────────────────────────
 
+_MANIFESTS = {"npm": "package.json", "pnpm": "package.json",
+              "yarn": "package.json", "npx": "package.json",
+              "cargo": "Cargo.toml", "go": "go.mod", "mvn": "pom.xml",
+              "make": "Makefile"}
+_SCRIPT_RE = re.compile(r"[\w./\\-]+\.(?:py|[cm]?js|ts|rb|php)$")
+
+
+def in_project_folder(cmd: str, root: str = ".") -> str:
+    """*cmd* prefixed with `cd <folder> &&` when it only works from there.
+
+    Measured 2027-01-01: a checklist built a site in `spacious_site/` and
+    gave `python manage.py test` as its check, which the run starts one
+    folder up. The model answered with a second manage.py and a settings
+    file at the top, and the site's real test command broke.
+
+    Decided by the file the command opens: absent here, and present in
+    exactly one folder below. Otherwise *cmd* comes back unchanged.
+    """
+    words = (cmd or "").split()
+    if len(words) < 2 or words[0] == "cd" or re.search(
+            r"\s(?:--prefix|--cwd|--dir|-C)\b", cmd):
+        return cmd
+    need = _MANIFESTS.get(words[0].lower())
+    if need is None:
+        script = next((w for w in words[1:]
+                       if not re.fullmatch(r"-[BEIOSsuvx]+", w)), "")
+        if not _SCRIPT_RE.match(script):
+            return cmd
+        need = script.replace("\\", "/")
+    if os.path.exists(os.path.join(root, need)):
+        return cmd
+    found = []
+    for here, dirs, _files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        rel = os.path.relpath(here, root)
+        if rel != "." and os.path.isfile(os.path.join(here, need)):
+            found.append(rel.replace("\\", "/"))
+        if rel.count(os.sep) >= 2:
+            dirs[:] = []
+    if len(found) != 1:
+        return cmd
+    folder = f'"{found[0]}"' if " " in found[0] else found[0]
+    return f"cd {folder} && {cmd}"
+
+
 _PY_MODULE_RE = re.compile(r"No module named ['\"]?([\w.]+)")
 _QUOTED_MISSING_RE = re.compile(
     r"(?:Cannot find (?:module|package)"

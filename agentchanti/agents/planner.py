@@ -207,6 +207,9 @@ _INTENT_INLINE_RULES = """
     pass from the project root does not fail harmlessly — the executing
     agent takes the gate as ground truth and will duplicate your files at
     the root to satisfy it.
+
+21b. **Keep names that existing tests or other files use.** Do not rename or
+    remove one, or gate on it being gone, unless the task asks for that.
 """
 
 _CHECKLIST_INTENT = """
