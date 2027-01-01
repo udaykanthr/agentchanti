@@ -30,6 +30,8 @@ from collections import Counter
 
 from ..cli_display import log
 from ..llm.chat_types import Message
+from .entry_point import (declared_entry, entry_problem, find_started,
+                          name_clash)
 from .plan_step import PlanStep
 
 BUILD_TURNS = 40
@@ -100,6 +102,7 @@ class _Run:
         self.contract_dir = ""
         self.contract_digest = ""
         self.protected: set = set()
+        self.entry = ""                # the file that starts the program
         self.silent_check = ""         # a failed check that ran no test
         self.memory: dict = {}         # files of learned notes, as they were
         self.only_unverified = False   # nothing failed, nothing confirmed it
@@ -120,6 +123,11 @@ def active() -> bool:
     return _run is not None
 
 
+def promised_entry() -> str:
+    """The entry file this run agreed to build, or ""."""
+    return _run.entry if _run is not None else ""
+
+
 # ── Checklist ────────────────────────────────────────────────────────────
 
 # `get_backend` resolves no aliases, so these must be the names it knows.
@@ -132,7 +140,7 @@ _HEADINGS = ("LANGUAGE", "FEATURES", "INTERFACE", "STAGES", "CHECK")
 _HEADING_RE = re.compile(
     r"^[ \t]*[#*]*[ \t]*(" + "|".join(_HEADINGS) + r")[ \t]*[*]*[ \t]*:?[ \t]*"
     r"[*]*[ \t]*(.*)$", re.MULTILINE)
-_ITEM_RE = re.compile(r"^\s*[*-]?\s*\**(\d+)[.)]\**\s+(.+)$", re.MULTILINE)
+_ITEM_RE = re.compile(r"^\s*[*-]?\s*\**(\d+)[.):]\**\s+(.+)$", re.MULTILINE)
 _STAGE_RE = re.compile(r"^\D{0,12}\d+\W+(.*)$")
 _RANGE_RE = re.compile(r"(\d+)\s*(?:[-–—]|to|through)\s*(\d+)|(\d+)")
 
@@ -194,8 +202,24 @@ def parse(text: str) -> "dict | None":
         "stages": _stages(parts.get("STAGES", ""), sorted(features)),
         "check": _command(parts.get("CHECK", "")),
         "language": _LANGUAGE_NAMES.get(language, language),
+        "entry": declared_entry(parts["INTERFACE"]),
         "spec": text.strip(),
     }
+
+
+def _complaint(text: str, found: "dict | None") -> str:
+    """What to ask the model to correct in its checklist, or ""."""
+    if found is None:
+        return ("That could not be read as a checklist. Reply again with the "
+                "headings LANGUAGE, FEATURES, INTERFACE, STAGES and CHECK, "
+                "each on its own line followed by a colon, and the features "
+                "numbered \"1.\", \"2.\". No code and no questions.")
+    clash = name_clash(_sections(text)["INTERFACE"])
+    if clash:
+        return (f"`{clash}` and the folder `{clash[:-3]}/` cannot both exist: "
+                "Python would have two modules with one name. Rename one of "
+                "them everywhere and reply again with the whole checklist.")
+    return ""
 
 
 _AND_RE = re.compile(r'&&(?=(?:[^"]*"[^"]*")*[^"]*$)')
@@ -283,6 +307,17 @@ def propose(task: str, llm_client, *, new_project: bool,
         log.info("[Checklist] not used: %s", text[:200])
         return None
     found = parse(text)
+    complaint = _complaint(text, found)
+    if complaint:
+        log.info("[Checklist] asking once more: %s", complaint)
+        messages.append(Message(role="user", content=complaint))
+        reply = llm_client.chat(messages, tools=None)
+        again = (reply.text or "").strip()
+        if parse(again) is not None:
+            messages.append(reply.to_message())
+            text, found = again, parse(again)
+        else:
+            messages.pop()
     if found is None:
         log.warning("[Checklist] the reply was not a usable checklist "
                     "(%d chars) — planning as usual", len(text))
@@ -294,8 +329,17 @@ def propose(task: str, llm_client, *, new_project: bool,
     _run.new_project = new_project
     _run.files_before = set(_candidates(root)[0])
     _run.snapshot = snapshot or ""
+    if new_project and (found["language"] or language) == "python":
+        _run.entry = found["entry"]
     total = len(found["stages"])
     check = _usable_check(_only_checks(found["check"], task), found["language"] or language)
+    from .acceptance_seed import SEED_BASENAME, seed_state
+    if re.fullmatch(r"(?:python3? -m )?pytest(?: -q)?", check or "") and (
+            not os.path.exists(os.path.join(root, SEED_BASENAME))
+            or seed_state(os.path.join(root, SEED_BASENAME)) is not None):
+        # The generated contract is written there later, and is not the
+        # project's own test.
+        check += f" --ignore={SEED_BASENAME}"
     steps = []
     for i, items in enumerate(found["stages"]):
         wanted = "\n".join(f"  {n}. {found['features'][n]}" for n in items)
@@ -523,6 +567,18 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                 problems.append(f"The project's check fails.\n"
                                 f"{plan_step.verify_cmd}\n{_tail(check)}"
                                 f"{_NO_TESTS if ran_no_tests(check) else ''}")
+        missing = (entry_problem(root, promised_entry())
+                   if last and promised_entry() else "")
+        if missing:
+            problems.append(
+                f"{missing} Write it so that a user who runs it reaches every "
+                "feature. If that name cannot be used, put the entry file "
+                "beside it under another name, say so in the README, and make "
+                "sure it really starts the program.")
+            promised = find_started(root)
+            if promised and _run is not None:
+                _run.entry = promised    # it is there, under another name
+                problems.pop()
         contract = _contract_problem(executor, root) if last else ""
         if contract:
             problems.append(
@@ -540,8 +596,10 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
         messages.append(Message(role="user", content="\n\n".join(problems)))
         talk(FIX_TURNS, "Fixing")
     if _run is not None:
-        _run.silent_check = (plan_step.verify_cmd if check
-                             and not ran_some_tests(check) else "")
+        # Or it also ran the generated contract, which may not fail a build.
+        _run.silent_check = (plan_step.verify_cmd if check and (
+            not ran_some_tests(check)
+            or SEED_BASENAME[:-3] in check) else "")
     if check and ran_no_tests(check) and written_tests(root):
         return finish("gate-stalled", False, (
             f"{GATE_STALLED_MARKER} the build's check finds none of the tests "
@@ -644,8 +702,8 @@ def should_fall_back() -> bool:
                     "checks, and only independent evidence is missing")
         return False
     if _run.silent_check and _says_nothing(_run.silent_check):
-        log.warning("[Checklist] keeping the build: its check ran no tests, "
-                    "so nothing showed the build to be wrong. It is NOT "
+        log.warning("[Checklist] keeping the build: its check ran none of its "
+                    "own tests, or they pass, so nothing showed the build to be wrong. It is NOT "
                     "verified. Check: %s", _run.silent_check)
         return False
     return True
@@ -658,13 +716,14 @@ def _says_nothing(cmd: str) -> bool:
     """
     from ..agent_tools import _no_tests_collected
     from ..executor import Executor
+    from .acceptance_seed import SEED_BASENAME
     from .evidence import ran_some_tests
     from .uncollected_tests import collecting_commands, written_tests
     executor = Executor()
     _, output = executor.run_command(cmd, timeout=180)
     if _no_tests_collected(cmd, executor.last_exit_code, output):
         return True
-    if ran_some_tests(output):
+    if ran_some_tests(output) and SEED_BASENAME[:-3] not in output:
         return False
     for _, other in collecting_commands("python -m unittest",
                                         written_tests(".")):

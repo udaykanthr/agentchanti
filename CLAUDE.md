@@ -140,6 +140,33 @@ set aside, and the planner shipped a game whose START button runs one frame.
 - **`hasattr(m, '__name__')` and `callable(<imported name>)` are weak gates.**
   `hasattr(main, 'Game')` and `callable(main.run)` are still accepted.
 
+### A Program That Cannot Be Started (orchestrator/entry_point.py)
+
+Measured 2027-01-02, the same prompt and model on 0.14.0. The checklist named
+`snake_game.py` as the entry file and `snake_game/core.py` for the logic. The
+folder owned the name, so the entry file was refused, and the refusal
+suggested `snake_game/test_<name>.py`. The model wrote `from . import main`
+into `snake_game/main.py` and described a game that was not there. The tests
+of the logic passed, the launch check logged "No runnable Python entry point
+— skipping", and the run exited 0 with no game. Two runs of our own did the
+same after their checklist was refused: one shipped an empty `src/main.py`,
+the other a `run()` nothing calls.
+
+- **The checklist promises an entry file, so its absence is a failure.**
+  `entry_problem` reads the source: missing, or nothing but definitions and
+  imports. It goes into the build's fix rounds, and the launch check repairs it
+  once more before failing. New Python projects only.
+- **Without a promise** only a `main.py` or `__main__.py` this run wrote
+  counts, and only an empty one fails the run. A `main.py` of functions may be
+  a library.
+- **The checklist is asked for twice** (`_complaint`): when it cannot be read,
+  and when a file and a folder claim one module name. 1 of 12 sampled replies
+  was refused only for numbering its items `1:`, which is now read.
+- **A pytest check ignores the seeded contract from the start.** It was added
+  to the later suite runs first, and a `pytest -q` CHECK still collected it: a
+  build whose own test passed was set aside over an impossible scenario.
+  `_says_nothing` asks the same about any check that collected it.
+
 ### A Name The User's Tests Use (orchestrator/tested_names.py)
 
 Measured 2027-01-01, "change the theme color to red": the plan renamed `MINT`,

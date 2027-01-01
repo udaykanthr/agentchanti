@@ -118,7 +118,7 @@ def test_stages_become_dependent_steps():
 @pytest.mark.parametrize("reply", [
     "SKIP: this is a bug fix", "**SKIP:** a question", "", "Sure! Here goes."])
 def test_a_declined_or_unusable_reply_plans_as_usual(reply):
-    assert propose(FakeLLM(reply)) is None
+    assert propose(FakeLLM(reply, reply)) is None   # asked for once more
     assert not checklist.active()
 
 

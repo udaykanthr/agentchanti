@@ -17,6 +17,16 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A build's check holds only the check.** A remark after the command, Linux
   shell syntax, or starting the app made it fail or time out whatever was
   built. The generated acceptance test can no longer fail it either.
+- **A run no longer succeeds without a program to start.** When the promised
+  entry file is missing or does nothing, the build is sent back to write it,
+  and the run fails if it still cannot be started. Before, the launch check
+  was skipped.
+- **A feature list that cannot be read, or that gives two modules one name, is
+  asked for once more**, and items numbered `1:` are accepted.
+- **A `pytest` check leaves out the generated acceptance test**, which could
+  still get a working build discarded.
+- **A generated acceptance test that hangs gets one minute after the first
+  time**, not three minutes at every check.
 - **Starting again no longer trusts notes about the build that was removed.**
   The planner took its files for existing ones, and could report an empty
   project as finished.

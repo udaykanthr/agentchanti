@@ -1081,6 +1081,56 @@ def _verify_style_coupling(memory, executor, coder, display, task,
     return True, ""      # advisory outcome — never fails an otherwise green run
 
 
+def _make_it_start(memory, executor, coder, display, task: str,
+                   language, cfg) -> tuple[str, str]:
+    """(entry file, "") once the program can be started, (_, why) if not.
+
+    Both are "" when nothing says this project is a program at all, which a
+    library is not.
+    """
+    from .agent_loop import (
+        agent_loop_enabled, build_step_tools, run_recovery_loop)
+    from .checklist import promised_entry
+    from .entry_point import entry_problem, find_started, unfinished_entry
+
+    promised = promised_entry()
+    # Without that list a file the user wrote could be taken for ours.
+    before = getattr(memory, "_files_at_start", None)
+    written = {} if not isinstance(before, (set, frozenset)) else {
+        p: c for p, c in memory.all_files().items()
+        if strip_dot_slash(p.replace("\\", "/")).lower() not in before}
+    entry = promised or unfinished_entry(written)
+    if not entry:
+        return "", ""
+    problem = entry_problem(".", entry)
+    if not problem:
+        return entry, ""
+    _logger.warning("[SmokeTest] %s", problem)
+    llm_client = getattr(coder, "llm_client", None)
+    if agent_loop_enabled(cfg, llm_client):
+        _REPAIRS_APPLIED.add("launch")
+        run_recovery_loop(
+            llm_client, build_step_tools(executor, memory, project_root="."),
+            step_text=(f"Make `{entry}` start the program, so that a user who "
+                       "runs it can do everything the task asks for. Build on "
+                       "the code that is there and write what is missing. If "
+                       "that name cannot be used, use another file with an "
+                       "`if __name__ == \"__main__\":` block."),
+            task=task, error_info=problem,
+            display=_status_only(display, "Entry point"),
+            step_idx=0, language=language,
+            max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
+            escalation_client=getattr(coder, "escalation_client", None))
+        # Read from disk, not from what the model says it did.
+        entry = find_started(".") or entry
+        problem = entry_problem(".", entry)
+    if problem and not promised and "def " in written.get(entry, ""):
+        _logger.warning("[SmokeTest] still not started by anything: %s. "
+                        "Nothing promised that it would be.", entry)
+        return "", ""
+    return entry, problem
+
+
 def run_smoke_verification(
     memory,
     executor,
@@ -1117,6 +1167,11 @@ def run_smoke_verification(
             _django_dir)
 
     entry = find_python_entrypoint(memory_files)
+    if not entry:
+        entry, problem = _make_it_start(
+            memory, executor, coder, display, task, language, cfg)
+        if problem:
+            return False, f"[SmokeTest] {problem}"
     if not entry:
         _logger.info("[SmokeTest] No runnable Python entry point — skipping")
         return True, ""

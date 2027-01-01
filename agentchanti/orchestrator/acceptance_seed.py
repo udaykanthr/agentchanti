@@ -2272,6 +2272,10 @@ _REPAIR_STATE: dict = {}
 # the measured defect was exactly a single variable answering both.
 _JUDGED: set = set()
 
+#: Contracts that hung. Measured 2027-01-02: one did, and was given the full
+#: three minutes five times, most of a 20-minute run.
+_HUNG: set = set()
+
 # The most recent `(ok, output)` this module observed for a contract, so the
 # end-of-run verdict does not pay for a second identical subprocess. Only
 # the FINAL check records here. A per-wave run measures an unfinished tree
@@ -2286,6 +2290,7 @@ def reset_contract_repairs() -> None:
     """Forget repair bookkeeping — for a second run in one process."""
     _REPAIR_STATE.clear()
     _JUDGED.clear()
+    _HUNG.clear()
     _LAST_RUN.clear()
     _SEED_BYTES.clear()
 
@@ -2400,11 +2405,15 @@ def _errors_reported(output: str) -> int:
 
 def _run_contract(executor, root: str, record: bool = False):
     cmd = "python -m unittest " + SEED_BASENAME
+    path = os.path.join(os.path.abspath(root), SEED_BASENAME)
+    limit = 60 if path in _HUNG else 180
     try:
-        result = executor.run_command(cmd, timeout=180, cwd=root)
+        result = executor.run_command(cmd, timeout=limit, cwd=root)
     except TypeError:
         # Executors that take no cwd — the caller is already rooted there.
-        result = executor.run_command(cmd, timeout=180)
+        result = executor.run_command(cmd, timeout=limit)
+    if str(result[1] or "").startswith("Command timed out"):
+        _HUNG.add(path)
     if record:
         _LAST_RUN[os.path.join(root, SEED_BASENAME)] = result
     return result
