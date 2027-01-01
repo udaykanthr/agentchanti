@@ -81,3 +81,20 @@ def test_a_mocking_contract_is_asked_for_again(project, monkeypatch):
     assert seed.seed_acceptance_tests("make a game", str(project), object(),
                                       "python")
     assert "may not replace" in extras[1]
+
+
+@pytest.mark.parametrize("result,tried", [
+    ("exit: failure\nCommand timed out after 120 seconds.", 0),
+    ("exit: failure\nRan 0 tests in 0.000s\n\nNO TESTS RAN", 1)])
+def test_a_hanging_suite_is_not_run_again(project, result, tried):
+    from types import SimpleNamespace
+    (project / "tests").mkdir()
+    (project / "tests" / "test_a.py").write_text(
+        "import unittest\nclass T(unittest.TestCase):\n"
+        "    def test_a(self):\n        pass\n")
+    ran = []
+    tools = SimpleNamespace(execute_all=lambda calls: ran.append(calls) or [
+        SimpleNamespace(content="exit: success\nRan 1 test in 0.0s\n\nOK")])
+    step = SimpleNamespace(verify_cmd="python -m unittest -p x.py")
+    checklist._run_the_tests(step, result, tools, str(project))
+    assert len(ran) == tried

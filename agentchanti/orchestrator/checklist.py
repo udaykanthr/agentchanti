@@ -736,7 +736,9 @@ def _run_the_tests(plan_step, result: str, tools, root: str) -> str:
     from .gate_integrity import record_gate_repair
     from .uncollected_tests import (collecting_commands, ran_no_tests,
                                     written_tests)
-    if verify_passed(result) or (
+    # A hanging suite hangs under another command too. Measured 2027-01-02:
+    # two fix rounds ran one three times each, 120 seconds a time.
+    if verify_passed(result) or "Command timed out after" in result or (
             ran_some_tests(result) and not ran_no_tests(result)
             and SEED_BASENAME[:-3] not in result):
         return result

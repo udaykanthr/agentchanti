@@ -33,6 +33,8 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A new pygame program is played before it is accepted.** Random keys and
   clicks for 12 seconds, in copies of the project. A crash goes back to be
   fixed; if it cannot be, the run fails and the build is kept.
+- **A test suite that hangs is no longer run two more times** under other
+  commands.
 - **A test package is never launched as the program**, and a launch fix that
   changed nothing is followed by a repair that can edit every file.
 - **Features the model itself calls unfinished are sent back.** A review that
