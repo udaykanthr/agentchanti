@@ -10,8 +10,8 @@ version that breaks the user's tests, and the run failed.
 Nobody asked for the name to go. So before the first step, a demand that
 such a name be absent is taken out of the gate, and the step is told to keep
 it. Everything else the gate asserts stays. A name the request mentions is
-left alone, since removing it may be the request, and so is a step that
-edits the test itself.
+left alone, since removing it may be the request, and so is one whose test
+some step of the plan updates.
 """
 
 from __future__ import annotations
@@ -112,24 +112,25 @@ def keep_tested_names(steps: Iterable, task: str, tests: Iterable[str],
             for name in _names_used(os.path.join(root, rel)):
                 used.setdefault(name, set()).add(_norm(rel))
     asked = {w.lower() for w in _WORD_RE.findall(task or "")}
-    used = {n: f for n, f in used.items() if n.lower() not in asked}
+    steps = list(steps or ())
+    planned = {_norm(t) for s in steps for t in s.target_files or ()}
+    used = {n: f for n, f in used.items()
+            if n.lower() not in asked and not f & planned}
     if not used:
         return []
     changed = []
-    for step in steps or ():
+    for step in steps:
         if getattr(step, "checklist", None):
             continue
-        targets = {_norm(t) for t in step.target_files or ()}
-        kept = {n: f for n, f in used.items() if not f & targets}
         names = {n for n in _REMOVAL_RE.findall(step.description or "")
-                 if n in kept}
+                 if n in used}
         if step.verify_cmd:
             step.verify_cmd, demanded = _without_demands(
-                step.verify_cmd, kept)
+                step.verify_cmd, used)
             names |= demanded
         if not names:
             continue
-        where = sorted(set().union(*(kept[n] for n in names)))
+        where = sorted(set().union(*(used[n] for n in names)))
         listed = ", ".join(f"`{n}`" for n in sorted(names))
         step.description = (
             f"{(step.description or '').rstrip()}\nKeep {listed} working, for "

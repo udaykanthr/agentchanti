@@ -65,6 +65,13 @@ def test_a_step_that_edits_the_test_is_left_alone(project):
     assert not keep(s) and s.verify_cmd == GATE
 
 
+def test_a_plan_that_updates_the_test_in_another_step_is_left_alone(project):
+    s, later = step(), step("python -m pytest -q", ("tests/test_app.py",),
+                            "Update the import.")
+    assert not keep_tested_names([s, later], TASK, ["tests/test_app.py"])
+    assert s.verify_cmd == GATE
+
+
 def test_a_name_no_test_uses_is_left_alone(project):
     s = step(GATE.replace("MINT", "GREEN"), text="Drop `GREEN`.")
     before = s.verify_cmd

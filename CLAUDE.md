@@ -95,8 +95,8 @@ which an existing test imports, and gated on the name being gone. The next
 step put it back, every test passed, and the rollback undid that and failed
 the run. Before the first step, a demand that such a name be absent is removed
 from an inline Python gate, and the step is told to keep the name. The other
-assertions stay. Left alone when the request mentions the name, or the step
-edits that test. Gates in other languages get only the note.
+assertions stay. Left alone when the request mentions the name, or any step
+updates that test. Gates in other languages get only the note.
 
 ### Language Detection (agentchanti/language.py)
 
