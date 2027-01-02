@@ -33,6 +33,12 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 - **A new pygame program is played before it is accepted.** Random keys and
   clicks for 12 seconds, in copies of the project. A crash, or a game in which
   nothing ever moves, goes back to be fixed; if it cannot be, the run fails and the build is kept.
+- **The file you are told to run has to start the program.** One that only
+  imported the game was accepted because another file could start it.
+- **A review that names no feature is asked for again**, and features nobody
+  confirmed are listed at the end of the run.
+- **When Ollama or LM Studio is not running, the run says so** instead of
+  ending in a traceback.
 - **A build whose first reply writes nothing is asked once more**, and writing
   a Python file with a syntax error says so at once.
 - **A test suite that hangs is no longer run two more times** under other

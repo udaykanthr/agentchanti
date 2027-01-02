@@ -14,7 +14,7 @@ from ..config import Config
 from .. import mcp_bridge as _mcp_bridge
 from ..llm.ollama import OllamaClient
 from ..llm.lm_studio import LMStudioClient
-from ..llm.base import LLMError, OutOfCreditError
+from ..llm.base import LLMError, OutOfCreditError, unreachable_model
 from ..llm import build_embed_client
 from ..llm.cancellation import install_sigint_handler
 from ..agents.planner import PlannerAgent
@@ -256,6 +256,15 @@ def main():
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
         sys.exit(130)
+    except LLMError as exc:
+        # Nothing here is a bug to trace: the model could not be reached.
+        why = unreachable_model(exc)
+        if not why:
+            log.exception("Unhandled exception — pipeline crashed")
+            raise
+        log.error("[LLM] Stopping: %s", why)
+        print(f"\n  Stopped: {why}")
+        sys.exit(1)
     except Exception:
         # Last-resort safety net: without this, an unhandled exception
         # anywhere in the pipeline (e.g. a worker-thread error re-raised

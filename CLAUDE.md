@@ -174,6 +174,12 @@ the other a `run()` nothing calls.
   build whose own test passed was set aside over an impossible scenario.
   `_says_nothing` asks the same about any check that collected it.
 
+**Another file that starts is no substitute** for a promised one that exists.
+Measured 2027-01-02: `snake_game.py` held one import, the game's loop was in
+`game_core/core.py`, and the run launched that and reported success. The
+substitute is accepted at once only when the promised file is missing, and
+otherwise after a repair fails, with the working command in the log.
+
 ### A Game That Starts And Then Crashes (play_check.py, play_driver.py)
 
 Measured 2027-01-02: of ten generated games in one round, two started, passed
@@ -211,6 +217,11 @@ MISSING, `_UNFINISHED_RE` also reads the wordings seen, and those items go back
 as an explicit order to build them, twice at most. What remains is in
 `Evidence.unfinished` and changes the headline, not the exit code: most such
 items are extras the model proposed itself. Only an item's own line counts.
+
+**A review that names no item is not a review** (`_names_an_item`). 7 of 41
+did, mostly `SKIP: ...`, copied from the first prompt, and each counted as
+nothing missing. It is asked for once more with the features listed; after
+that every item is reported as never confirmed.
 
 The same game moved 60 squares a second, because "10 frames per move" was
 compared with milliseconds. Every test passed and it launched. Nothing here

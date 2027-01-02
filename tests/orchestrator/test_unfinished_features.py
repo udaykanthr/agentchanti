@@ -117,3 +117,17 @@ def test_writing_broken_python_says_so(project):
     assert "not valid Python" in tools._tool_write_file("a.py", 'x = 1\n"\n')
     assert (project / "a.py").exists()
     assert "WARNING" not in tools._tool_write_file("b.py", "x = 1\n")
+
+
+def test_a_review_that_names_no_item_is_asked_for_again(project):
+    skip = "SKIP: request requires extensive manual analysis of the program."
+    steps = propose(FakeLLM(SPEC))[0]
+    (ok, _), llm = build(project, write("check.py", OK), "done", skip, DONE,
+                         steps=steps)
+    assert ok and not llm.replies
+    assert "2. The player picks a speed." in str(llm.seen[3][0][-1].content)
+    assert checklist.unfinished_features() == ()
+    steps = propose(FakeLLM(SPEC))[0]
+    (ok, _), _ = build(project, write("check.py", OK), "done", skip, skip,
+                       steps=steps)
+    assert ok and len(checklist.unfinished_features()) == 3

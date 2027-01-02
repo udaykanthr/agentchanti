@@ -122,6 +122,26 @@ def test_another_name_that_starts_it_is_accepted(project):
     assert ok and checklist.promised_entry() == "play.py"
 
 
+def test_an_entry_file_that_only_imports_is_sent_back(project):
+    steps = propose(FakeLLM(NAMED))[0]
+    (ok, _), llm, *_ = build(
+        project, write("check.py", OK), write("main.py", "import play\n", "2"),
+        write("play.py", GAME, "3"), "done", "all reachable",
+        write("main.py", GAME, "4"), "done", steps=steps)
+    assert ok and checklist.promised_entry() == "main.py"
+    asked = str(llm.seen[5][0][-1].content)
+    assert "`play.py` does start the program" in asked and not llm.replies
+
+
+def test_the_launch_check_repairs_the_promised_file(project, monkeypatch):
+    files = {"main.py": "import play\n", "play.py": GAME}
+    propose(FakeLLM(NAMED))
+    ok, _, calls = smoke(files, monkeypatch, GAME)
+    assert ok and len(calls) == 1
+    ok, _, calls = smoke(files, monkeypatch)        # still does nothing
+    assert ok and len(calls) == 1
+
+
 # ── The launch check ─────────────────────────────────────────────────────
 
 def smoke(files, monkeypatch, repair=None, before=frozenset()):

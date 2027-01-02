@@ -92,6 +92,22 @@ _REVIEW = (
     "one line per item: number, file and function, how the user reaches it. "
     "Start an item's text with MISSING if any part of it is not built yet.")
 
+# Measured 2027-01-02: 7 of 41 reviews named no item ("SKIP: requires extensive
+# manual analysis"), and each counted as a review with nothing missing.
+_NO_REVIEW = (
+    "That is not a review, and SKIP is not an answer here: the project is in "
+    "this folder and you can read and run it. These items were agreed:\n"
+    "{items}\n\nRead the code, build every one that is missing, and connect "
+    "it to the running program. Then reply with one line per item: number, "
+    "file and function, how the user reaches it. Start an item's text with "
+    "MISSING if any part of it is not built yet.")
+
+
+def _names_an_item(review: str, items) -> bool:
+    return any(int(n) in items for n in
+               re.findall(r"(?m)^\W*(\d{1,3})\b", review or ""))
+
+
 COMPLETE_ROUNDS = 2
 _COMPLETE = (
     "These items are agreed but, by your own account, not finished:\n{items}\n\n"
@@ -630,6 +646,21 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
     log.info("[Checklist] step %d review:\n%s", step_idx + 1, review)
     # Measured 2027-01-02: a review said that sound was a placeholder and the
     # settings and restart were "not implemented", and the run finished.
+    if not _names_an_item(review, info["items"]):
+        log.info("[Checklist] step %d: that review names no item, asking "
+                 "once more", step_idx + 1)
+        agreed = info.get("features", {})
+        messages.append(Message(role="user", content=_NO_REVIEW.format(
+            items="\n".join(f"{n}. {agreed.get(str(n), '')}".rstrip()
+                            for n in info["items"]))))
+        review = talk(BUILD_TURNS // 2, "Reviewing")
+        log.info("[Checklist] step %d review:\n%s", step_idx + 1, review)
+        if not _names_an_item(review, info["items"]) and _run is not None:
+            log.warning("[Checklist] step %d: no feature was confirmed",
+                        step_idx + 1)
+            _run.unfinished.update(
+                {n: f"{agreed.get(str(n), 'Item')} (never confirmed)"
+                 for n in info["items"]})
     left = _unfinished(review, info["items"])
     for _ in range(COMPLETE_ROUNDS):
         if not left:
@@ -677,7 +708,15 @@ def run_build_step(llm_client, tools, plan_step, step_text: str, task: str,
                 "beside it under another name, say so in the README, and make "
                 "sure it really starts the program.")
             promised = find_started(root)
-            if promised and _run is not None:
+            if promised and os.path.isfile(
+                    os.path.join(root, promised_entry())):
+                # Measured 2027-01-02: `snake_game.py` held one import, the
+                # game was in `game_core/core.py`, and the run said success.
+                problems[-1] = (
+                    f"{missing} `{promised}` does start the program, but the "
+                    f"user was told to run `{promised_entry()}`. Make that "
+                    "file start the same program.")
+            elif promised and _run is not None:
                 _run.entry = promised    # it is there, under another name
                 problems.pop()
                 missing = ""

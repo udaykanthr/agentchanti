@@ -1174,8 +1174,14 @@ def _make_it_start(memory, executor, coder, display, task: str,
             max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
             escalation_client=getattr(coder, "escalation_client", None))
         # Read from disk, not from what the model says it did.
-        entry = find_started(".") or entry
         problem = entry_problem(".", entry)
+    if problem:
+        other = find_started(".")
+        if other:
+            _logger.warning("[SmokeTest] `%s` does not start the program. "
+                            "Start it with: %s", entry,
+                            build_run_command(other))
+            return other, ""
     if problem and not promised and "def " in written.get(entry, ""):
         _logger.warning("[SmokeTest] still not started by anything: %s. "
                         "Nothing promised that it would be.", entry)
@@ -1218,7 +1224,13 @@ def run_smoke_verification(
             memory, executor, coder, display, task, language, cfg,
             _django_dir)
 
+    from .checklist import promised_entry
     entry = find_python_entrypoint(memory_files)
+    if promised_entry() and os.path.isfile(promised_entry()):
+        # The file the user was told to run, not another that also starts.
+        from .entry_point import entry_problem
+        entry = ("" if entry_problem(".", promised_entry())
+                 else promised_entry())
     if not entry:
         entry, problem = _make_it_start(
             memory, executor, coder, display, task, language, cfg)
@@ -1237,7 +1249,6 @@ def run_smoke_verification(
     attempt = 0
     looped = played = False
     env_repairs: list[str] = []
-    from .checklist import promised_entry
     from .entry_point import opens_a_window
     while True:
         ok, out = _launch(executor, cmd)

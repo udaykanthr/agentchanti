@@ -113,6 +113,22 @@ class NonRetryableLLMError(LLMError):
     """
 
 
+def unreachable_model(exc: Exception) -> str:
+    """What to do when nothing answers at a local model's address, or ""."""
+    text = str(exc)
+    if not re.search(r"WinError 10061|Connection refused|ECONNREFUSED|"
+                     r"Errno (?:61|111)\b", text):
+        return ""
+    found = re.search(r"host='([^']+)', port=(\d+)", text)
+    host, port = found.groups() if found else ("", "")
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        return ""
+    name = {"11434": "Ollama", "1234": "LM Studio"}.get(
+        port, "the local model server")
+    return (f"nothing answers at {host}:{port}. Start {name}, then run the "
+            "same command again.")
+
+
 class OutOfCreditError(NonRetryableLLMError):
     """The provider account has no credit or quota left.
 
