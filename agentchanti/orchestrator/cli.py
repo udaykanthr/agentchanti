@@ -14,7 +14,7 @@ from ..config import Config
 from .. import mcp_bridge as _mcp_bridge
 from ..llm.ollama import OllamaClient
 from ..llm.lm_studio import LMStudioClient
-from ..llm.base import LLMError, OutOfCreditError
+from ..llm.base import LLMError, OutOfCreditError, unreachable_model
 from ..llm import build_embed_client
 from ..llm.cancellation import install_sigint_handler
 from ..agents.planner import PlannerAgent
@@ -246,10 +246,25 @@ def main():
         if exit_code == _checklist.FALLBACK:
             # Its files were set aside; the same task runs once more, planned
             # step by step.
-            exit_code = _main_impl() or 0
+            try:
+                exit_code = _main_impl() or 0
+            finally:                     # said even when that run crashes
+                _notice = _checklist.set_aside_notice()
+                if _notice:
+                    log.warning("[Checklist] %s", _notice)
+                    print(f"\n  {_notice}")
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
         sys.exit(130)
+    except LLMError as exc:
+        # Nothing here is a bug to trace: the model could not be reached.
+        why = unreachable_model(exc)
+        if not why:
+            log.exception("Unhandled exception — pipeline crashed")
+            raise
+        log.error("[LLM] Stopping: %s", why)
+        print(f"\n  Stopped: {why}")
+        sys.exit(1)
     except Exception:
         # Last-resort safety net: without this, an unhandled exception
         # anywhere in the pipeline (e.g. a worker-thread error re-raised
@@ -1577,6 +1592,8 @@ def _main_impl():
                 print(f"\nPlanning stopped: {exc}")
                 sys.exit(1)
         if _built_from is not None:
+            _checklist.remember(
+                os.path.join(cfg.EMBEDDING_CACHE_DIR, "knowledge.json"))
             from ..language import task_requests_tests
             from .plan_step import (
                 fix_import_dependencies, is_structured_plan,
@@ -1775,8 +1792,11 @@ def _main_impl():
                     # The briefing is only copied onto memory AFTER planning
                     # succeeds — at this point it lives on the planner.
                     _contradiction = done_contradicted_by_briefing(
-                        getattr(planner, "_task_briefing", "")
-                        or getattr(memory, "_task_briefing", "") or "")
+                        getattr(planner, "_task_briefing", "") or "")
+                    if _checklist.set_aside_notice():
+                        _contradiction = ("An earlier build was removed from "
+                                          "the project. Nothing of it is left, "
+                                          "so the whole task is still to do.")
                     if _contradiction and plan_attempt < MAX_PLAN_RETRIES:
                         log.warning(
                             "[Plan] ==DONE== rejected — the briefing requires "
@@ -1789,6 +1809,11 @@ def _main_impl():
                             "Emit a plan whose steps make this change. "
                             "Do NOT output ==DONE==.")
                         continue
+                    if _checklist.set_aside_notice():
+                        log.error("Pipeline failed: the planner called the "
+                                  "task done, but nothing has been built")
+                        display.finish(success=False)
+                        return 1
                     _done_msg = _done_reason or "Task already satisfied — no changes needed."
                     log.info("[Plan] Planner signalled ==DONE==: %s", _done_msg)
                     display.show_status(_done_msg)
@@ -3346,6 +3371,9 @@ def _main_impl():
     from .gate_rewrite import rewritten_gates
     if rewritten_gates():
         _evidence = replace(_evidence, rewritten=len(rewritten_gates()))
+    from .checklist import unfinished_features
+    if unfinished_features():
+        _evidence = replace(_evidence, unfinished=unfinished_features())
     log.info(_evidence.log_line())
 
     if (pipeline_success and not _evidence.independent
@@ -3366,6 +3394,9 @@ def _main_impl():
             log.error("Pipeline failed: require_independent_evidence is set "
                       "and nothing outside this run's own output verified it")
             pipeline_success = False
+            if _surv_passed is not False:
+                from .checklist import only_unverified
+                only_unverified()
 
     if gate_defect_steps:
         log.warning(

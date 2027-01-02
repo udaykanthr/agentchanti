@@ -111,10 +111,15 @@ class Evidence:
     set_aside: tuple = ()
     # Plan checks whose crashing setup was rewritten (see gate_rewrite).
     rewritten: int = 0
+    # Agreed features the model itself reports as not finished.
+    unfinished: tuple = ()
 
     @property
     def set_aside_note(self) -> str:
         notes = []
+        if self.unfinished:
+            notes.append("Not finished, by the model's own account: "
+                         + "; ".join(self.unfinished) + ".")
         if self.set_aside:
             notes.append(
                 f"{len(self.set_aside)} plan check(s) set aside, because they "
@@ -128,6 +133,9 @@ class Evidence:
 
     @property
     def headline(self) -> str:
+        if self.unfinished:
+            return (f"Tasks completed — but {len(self.unfinished)} agreed "
+                    "feature(s) are not finished.")
         if not self.independent:
             return "Tasks completed — but nothing independent verified them."
         if self.shallow:

@@ -118,7 +118,7 @@ def test_stages_become_dependent_steps():
 @pytest.mark.parametrize("reply", [
     "SKIP: this is a bug fix", "**SKIP:** a question", "", "Sure! Here goes."])
 def test_a_declined_or_unusable_reply_plans_as_usual(reply):
-    assert propose(FakeLLM(reply)) is None
+    assert propose(FakeLLM(reply, reply)) is None   # asked for once more
     assert not checklist.active()
 
 
@@ -174,7 +174,9 @@ OK, BAD = "print('Ran 1 test')\n", "raise SystemExit('score is wrong')\n"
 def build(project, *replies, steps=None, check=CHECK):
     steps = steps or propose(FakeLLM(SPEC))[0]
     steps[0].verify_cmd = check
-    llm = FakeLLM(*replies)
+    # Short stand-ins for a review, which has to name an item.
+    llm = FakeLLM(*("1. main.py" if r in ("r", "reviewed", "all reachable")
+                    else r for r in replies))
     executor = Executor()
     tools = AgentTools(str(project), executor=executor)
     return checklist.run_build_step(
@@ -213,7 +215,7 @@ def test_a_check_that_never_passes_fails_the_step(project):
 
 
 def test_a_build_that_does_nothing_fails(project):
-    (ok, error), _ = build(project, "All done!")
+    (ok, error), _ = build(project, "All done!", "All done!")
     assert not ok and "no files" in error
 
 
@@ -236,7 +238,7 @@ def test_tests_that_were_here_before_cannot_be_edited(project):
 def test_a_later_stage_starts_a_fresh_conversation_with_the_checklist(project):
     text = SPEC.replace("1: items 1-3", "1: items 1-2\n2: items 3")
     steps = propose(FakeLLM(text))[0][1:]
-    (ok, _), llm = build(project, write("check.py", OK), "b", "r", steps=steps)
+    (ok, _), llm = build(project, write("check.py", OK), "b", "3. x", steps=steps)
     first = llm.seen[0][0]
     assert ok and len(first) == 2
     assert "INTERFACE" in first[1].content and "items 3" in first[1].content
@@ -267,7 +269,7 @@ def test_the_build_cannot_see_the_test_until_it_is_done(project, monkeypatch):
     assert checklist.start_contract("t", str(project), FakeLLM(), "python", "t")
     checklist._run.contract.join()
     assert not (project / seed.SEED_BASENAME).exists()
-    (ok, _), _ = build(project, write("check.py", OK), "b", "r", steps=steps)
+    (ok, _), _ = build(project, write("check.py", OK), "b", "3. x", steps=steps)
     assert ok and (project / seed.SEED_BASENAME).exists()
     recorded = {}
     checklist.record_contract(recorded, str(project), last=True)

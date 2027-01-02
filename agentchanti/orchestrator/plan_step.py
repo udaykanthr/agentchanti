@@ -1949,6 +1949,22 @@ def _same_expr(a, b) -> bool:
         return False
 
 
+_ALWAYS_PRESENT = frozenset({
+    "__name__", "__doc__", "__dict__", "__class__", "__module__",
+    "__file__", "__spec__", "__loader__", "__package__"})
+
+
+def _only_says_it_imported(node, imported: set) -> bool:
+    """`callable(name)` for a name the payload imported, joined by `and`."""
+    import ast as _ast
+    if isinstance(node, _ast.BoolOp) and isinstance(node.op, _ast.And):
+        return all(_only_says_it_imported(v, imported) for v in node.values)
+    return (isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name)
+            and node.func.id == "callable" and len(node.args) == 1
+            and isinstance(node.args[0], _ast.Name)
+            and node.args[0].id in imported)
+
+
 def _always_true(node) -> bool:
     """True when *node* is a test that NO runtime value can falsify.
 
@@ -1987,6 +2003,13 @@ def _always_true(node) -> bool:
 
     if isinstance(node, _ast.Call):
         fn = node.func
+        # Every module has these. Measured 2027-01-01: a main.py whose START
+        # button ran the game for one frame passed `hasattr(main, '__name__')`.
+        if (isinstance(fn, _ast.Name) and fn.id == "hasattr"
+                and len(node.args) == 2
+                and isinstance(node.args[1], _ast.Constant)
+                and node.args[1].value in _ALWAYS_PRESENT):
+            return True
         if (isinstance(fn, _ast.Name) and fn.id == "isinstance"
                 and len(node.args) == 2):
             obj, cls = node.args
@@ -2043,9 +2066,15 @@ def _shallow_python_reason(payload: str) -> Optional[str]:
     # `_always_true`. Only an assert that some runtime value could falsify
     # counts as a gate.
     tautologies: list[str] = []
+    import_only = False
+    imported = {a.asname or a.name for n in _ast.walk(tree)
+                if isinstance(n, _ast.ImportFrom) for a in n.names}
 
     for node in _ast.walk(tree):
         if isinstance(node, _ast.Assert):
+            if _only_says_it_imported(node.test, imported):
+                import_only = True
+                continue
             if _always_true(node.test):
                 tautologies.append(_describe(node.test))
                 continue
@@ -2059,6 +2088,11 @@ def _shallow_python_reason(payload: str) -> Optional[str]:
         return (f"asserts only things that are true for every possible "
                 f"value ({shown}) — the gate passes no matter what the "
                 f"code does. Assert a concrete expected value instead")
+
+    if import_only:
+        return ("only asserts that what it imported is callable — that proves "
+                "the names exist, not that they work. Call them and assert a "
+                "concrete result")
 
     return ("imports and prints but never asserts — it passes whatever the "
             "values are, so it cannot detect wrong behaviour")

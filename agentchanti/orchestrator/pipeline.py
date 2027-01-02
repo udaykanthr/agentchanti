@@ -4780,6 +4780,8 @@ def run_bulk_test_execution_and_fix(
     # install and a network round-trip per run for a runner never invoked.
     if "pytest" in base_cmd:
         _ensure_pytest_available(executor, cwd=subproject_cwd)
+        from .acceptance_seed import without_contract
+        base_cmd = without_contract(base_cmd, subproject_cwd or ".")
 
     # ── Step 1: Run all tests ──
     from .wave_snapshots import get_gate_ledger

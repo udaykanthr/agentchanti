@@ -6,6 +6,66 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ## Unreleased
 
+### Fixed
+
+- **A working build is no longer thrown away because its check ran no
+  tests.** When a check finds none of the tests that are there, agentchanti
+  now uses a command that does find them. If no test ever ran, the build is
+  kept and reported as not verified. If a build is replaced, the end of the
+  run says where the first one is. A build that passed its checks and only
+  lacks independent evidence is kept too.
+- **A build's check holds only the check.** A remark after the command, Linux
+  shell syntax, or starting the app made it fail or time out whatever was
+  built. The generated acceptance test can no longer fail it either.
+- **A run no longer succeeds without a program to start.** When the promised
+  entry file is missing or does nothing, the build is sent back to write it,
+  and the run fails if it still cannot be started. Before, the launch check
+  was skipped.
+- **A feature list that cannot be read, or that gives two modules one name, is
+  asked for once more**, and items numbered `1:` are accepted.
+- **A `pytest` check leaves out the generated acceptance test**, which could
+  still get a working build discarded.
+- **A generated acceptance test that hangs gets one minute after the first
+  time**, not three minutes at every check.
+- **The finished program is started before the build is accepted**, and a crash
+  goes back to the model that wrote it. A window program that closes at once
+  with no error no longer counts as launched.
+- **A new pygame program is played before it is accepted.** Random keys and
+  clicks for 12 seconds, in copies of the project. A crash, or a game in which
+  nothing ever moves, goes back to be fixed; if it cannot be, the run fails and the build is kept.
+- **The file you are told to run has to start the program.** One that only
+  imported the game was accepted because another file could start it.
+- **A review that names no feature is asked for again**, and features nobody
+  confirmed are listed at the end of the run.
+- **When Ollama or LM Studio is not running, the run says so** instead of
+  ending in a traceback.
+- **A build whose first reply writes nothing is asked once more**, and writing
+  a Python file with a syntax error says so at once.
+- **A test suite that hangs is no longer run two more times** under other
+  commands.
+- **A test package is never launched as the program**, and a launch fix that
+  changed nothing is followed by a repair that can edit every file.
+- **Features the model itself calls unfinished are sent back.** A review that
+  said "not implemented" or "placeholder" was logged and ignored. They are now
+  built, up to two more rounds, and the summary names any that remain. The
+  review also asks for speeds a person can follow.
+- **A generated acceptance test that uses mocks is asked for again** instead of
+  leaving the run without one, and a run that fails only for want of
+  independent evidence says so.
+- **Starting again no longer trusts notes about the build that was removed.**
+  The planner took its files for existing ones, and could report an empty
+  project as finished.
+- **The generated acceptance test is put back if the build moves or edits
+  it.** In new projects this never worked, so the evidence was lost.
+- **Single quotes work in commands on Windows.** `-p '*test.py'` matched no
+  file, so a check written that way could never pass.
+- **`set NAME=value && ...` no longer adds a space to the value** on Windows,
+  which broke headless pygame runs.
+- **`pip install pygame>=2.5.0` keeps its version limit** instead of creating
+  a file named after it.
+- **Checks that only prove a file imports are sent back**, such as
+  `assert hasattr(main, '__name__')`.
+
 ## 0.14.0 — 2027-01-01
 
 New projects and features are now built from an agreed feature list, in any

@@ -93,6 +93,140 @@ unittest` made 3 of 8 Django checklists use it instead of manage.py, and one
 run then needed two conflicting test setups and started over (722k tokens).
 Asking for the framework's own runner gave manage.py in 16 of 16.
 
+### A Build Judged By A Check That Ran Nothing (uncollected_tests.py, shell_text.py)
+
+Measured 2027-01-01, snake on gpt-oss:20b. The checklist's check was `python -m
+unittest discover -s tests -p '*test.py'`. cmd.exe does not treat `'` as a
+quote, so it found 0 tests whatever was written: two fix rounds, ten recovery
+turns and ten escalated ones. The build, whose nine tests pass with `"`, was
+set aside, and the planner shipped a game whose START button runs one frame.
+87% of the run's 323k tokens went on the discarded build.
+
+- **`shell_text.for_this_shell` rewrites at the top of `run_command`, before
+  the destructive screen.** Once quoted, `rmdir 'app'` works, so the screen has
+  to see it. Only whole arguments change. It also closes `set X=value` before
+  the space and quotes `pip install x>=1`, which is a redirect in every shell.
+- **A check that collects nothing is replaced by one that runs the tests**
+  (`collecting_commands`). The checklist adopts it even when it fails, since
+  that failure is about the code. The loop adopts it only if it passes, and
+  counts only tests the step wrote or declared. Files in the root are named,
+  never discovered, because the seeded contract is there too. Python only.
+- **No restart while no test has run.** `should_fall_back` re-runs such a
+  check first, because recovery may have fixed it. With tests nothing can
+  collect, the step carries `GATE_STALLED_MARKER` and the run goes on
+  unverified. "Ran 0 tests" used to count as reaching the code, so the stall
+  rule never fired; `misses_tests` corrects that.
+- **The check is cleaned before use** (`_command`, `_only_checks`). Three
+  more runs of the prompt on 2027-01-02: one check had a remark after the
+  closing backtick, one ended in `&& if [ "$?" -eq 0 ]; ...` and never
+  started, and one ended in `&& python main.py`. The model made that game quit
+  whenever it is not in a terminal. Nothing is removed from a command the user
+  wrote. `_run_the_tests` also replaces a failing check that collected the
+  seeded contract, and `_says_nothing` runs the project's own tests before a
+  build whose check never ran one is discarded.
+- **A restart forgets the build it replaced** (`remember`). `knowledge.json`
+  still said `snake/` and its tests existed, so the planner planned around
+  missing files and once answered `==DONE==` for an empty folder, which then
+  crashed on an unassigned `memory`. After a restart `==DONE==` is refused.
+- **No suite run collects the seeded contract** (`without_contract`). Measured
+  the same day: BulkTest's bare pytest did, spent 20 turns and failed a build.
+- **Missing evidence is not a failed build** (`only_unverified`). Measured
+  2027-01-02 on the same prompt: a build wrote no tests, and the escalated
+  model satisfied the empty check with `move test_acceptance_contract.py
+  tests\`. Everything passed, the evidence was gone, and the build was
+  replaced by a game with no entry point. The run still exits 1. The contract
+  should have been put back: `_SEED_BYTES` was keyed by the path as given, `.`
+  at install and the working directory at restore. It is absolute now.
+- **`hasattr(m, '__name__')` and `callable(<imported name>)` are weak gates.**
+  `hasattr(main, 'Game')` and `callable(main.run)` are still accepted.
+
+### A Program That Cannot Be Started (orchestrator/entry_point.py)
+
+Measured 2027-01-02, the same prompt and model on 0.14.0. The checklist named
+`snake_game.py` as the entry file and `snake_game/core.py` for the logic. The
+folder owned the name, so the entry file was refused, and the refusal
+suggested `snake_game/test_<name>.py`. The model wrote `from . import main`
+into `snake_game/main.py` and described a game that was not there. The tests
+of the logic passed, the launch check logged "No runnable Python entry point
+— skipping", and the run exited 0 with no game. Two runs of our own did the
+same after their checklist was refused: one shipped an empty `src/main.py`,
+the other a `run()` nothing calls.
+
+- **The checklist promises an entry file, so its absence is a failure.**
+  `entry_problem` reads the source: missing, or nothing but definitions and
+  imports. It goes into the build's fix rounds, and the launch check repairs it
+  once more before failing. New Python projects only.
+- **Without a promise** only a `main.py` or `__main__.py` this run wrote
+  counts, and only an empty one fails the run. A `main.py` of functions may be
+  a library.
+- **The entry is started inside the build's fix rounds** (`launch_problem`).
+  Measured the same day: `main.py` imported a module nobody wrote, the launch
+  check's one-shot fix may only edit files it is shown, and the build was
+  thrown away. That check now also gets one repair with tools.
+- **Exit 0 is not a launch for a window program.** `start()` opened the window
+  and returned, `run()` was never called, and it was logged as launched. A
+  build that promised an entry file must still be running after 3 seconds.
+- **The checklist is asked for twice** (`_complaint`): when it cannot be read,
+  and when a file and a folder claim one module name. 1 of 12 sampled replies
+  was refused only for numbering its items `1:`, which is now read.
+- **A pytest check ignores the seeded contract from the start.** It was added
+  to the later suite runs first, and a `pytest -q` CHECK still collected it: a
+  build whose own test passed was set aside over an impossible scenario.
+  `_says_nothing` asks the same about any check that collected it.
+
+**Another file that starts is no substitute** for a promised one that exists.
+Measured 2027-01-02: `snake_game.py` held one import, the game's loop was in
+`game_core/core.py`, and the run launched that and reported success. The
+substitute is accepted at once only when the promised file is missing, and
+otherwise after a repair fails, with the working command in the log.
+
+### A Game That Starts And Then Crashes (play_check.py, play_driver.py)
+
+Measured 2027-01-02: of ten generated games in one round, two started, passed
+their tests and crashed in play. One died at its first game over, where a sound
+was None; a Pac-Man died in a long game on a direction that was None. Both runs
+reported success.
+
+- `play_problem` runs the entry with SDL's dummy drivers in three temporary
+  copies, each with its own seed, and posts random keys and clicks for 12
+  seconds. Copies, because playing writes high scores.
+- **Only a traceback through the project's own files counts.** Closing,
+  hanging, a missing module and a device error are not findings.
+- **Or a screen that hardly changes** (at most 3 pictures in every session),
+  when the code reads movement keys. Measured in the next round: a snake waited
+  for a `start()` nothing called, all tests passed, and the run reported
+  success. Pictures are read as each is shown, never from another thread.
+- It runs in the build's fix rounds (`launch_problem`) and again after the
+  final launch, for new projects only. There it gets one repair with tools.
+- **A crash that stays fails the run and keeps the build** (`keep_build`). A
+  game that starts is worth more than a second attempt, which was often worse.
+- Pygame only. It says nothing about speed or whether the rules are right.
+
+The same round launched `tests/__init__.py` as the game, because it held a
+`__main__` guard and the real `main.py` was empty; and two launch fixes in a
+row reworded a comment, so an edit that changes nothing now goes straight to
+`_repair_launch`.
+
+### A Review That Admits What Is Missing (checklist.py `_unfinished`)
+
+Measured 2027-01-02, the same prompt: the review read "9. full-screen toggle &
+speed slider (not implemented yet)", "10. restart button not implemented" and
+"sound effects (placeholder)". It was logged and the run reported done. About
+half of 23 small-model builds say something like it. The review now asks for
+MISSING, `_UNFINISHED_RE` also reads the wordings seen, and those items go back
+as an explicit order to build them, twice at most. What remains is in
+`Evidence.unfinished` and changes the headline, not the exit code: most such
+items are extras the model proposed itself. Only an item's own line counts.
+
+**A review that names no item is not a review** (`_names_an_item`). 7 of 41
+did, mostly `SKIP: ...`, copied from the first prompt, and each counted as
+nothing missing. It is asked for once more with the features listed; after
+that every item is reported as never confirmed.
+
+The same game moved 60 squares a second, because "10 frames per move" was
+compared with milliseconds. Every test passed and it launched. Nothing here
+measures that; the review prompt asks for speeds in real time.
+
 ### A Name The User's Tests Use (orchestrator/tested_names.py)
 
 Measured 2027-01-01, "change the theme color to red": the plan renamed `MINT`,

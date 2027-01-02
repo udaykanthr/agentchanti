@@ -1176,7 +1176,11 @@ class AgentTools:
                 f"breaks for everything under it "
                 f"(`ImportError: module incorrectly imported`)." + chr(10) +
                 f"Put the code inside the package instead, e.g. "
-                f"'{stem}/test_<name>.py'. If the plan names this path and "
+                + (f"'{stem}/test_<name>.py'" if "test" in stem.lower() else
+                   f"'{stem}/<name>.py', or give this file another name; if "
+                   f"it starts the program, '{stem}/__main__.py' runs with "
+                   f"`python -m {stem.replace('/', '.')}`") +
+                f". If the plan names this path and "
                 f"the package is right, say so in your summary — that is a "
                 f"defect in the PLAN, not something to fix by re-creating "
                 f"the module.")
@@ -1260,6 +1264,13 @@ class AgentTools:
             except OSError as exc:
                 log.warning("[AgentTools] could not remove superseded "
                             "'%s': %s", stale, exc)
+        if rel_key.endswith(".py"):
+            # Written all the same: the rest of the file is usually right.
+            try:
+                compile(content, rel_key, "exec")
+            except (SyntaxError, ValueError) as exc:
+                note += (f"\nWARNING: this file is not valid Python and will "
+                         f"fail when it is imported: {exc}. Fix it now.")
         return f"OK: wrote {len(content)} chars to {path}{note}"
 
     def _note_new_package(self, rel: str) -> None:

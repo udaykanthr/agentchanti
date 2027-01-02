@@ -124,6 +124,8 @@ def run_task(
         if (not result.success and checklist.should_fall_back()
                 and checklist.set_aside(os.getcwd())):
             result = run()               # planned step by step this time
+            if checklist.set_aside_notice():
+                log.warning("[Checklist] %s", checklist.set_aside_notice())
         return result
     finally:
         os.chdir(original_dir)
@@ -406,6 +408,8 @@ def _run_task_impl(
         task = (f"{task}\n\nAGREED SPECIFICATION (the code follows it):\n"
                 f"{_agreed['spec']}")
         intent_spec = None
+        _checklist.remember(
+            os.path.join(cfg.EMBEDDING_CACHE_DIR, "knowledge.json"))
         if _new_project and _agreed["language"]:
             language = _agreed["language"]
             coder.role = (f"Write clean {get_language_name(language)} code "
@@ -881,6 +885,9 @@ def _run_task_impl(
         acceptance_cmds=_acceptance_cmds)
     if _acceptance_repaired:
         _evidence = _dc_replace(_evidence, repaired=_acceptance_repaired)
+    from .orchestrator.checklist import unfinished_features
+    if unfinished_features():
+        _evidence = _dc_replace(_evidence, unfinished=unfinished_features())
     log.info(_evidence.log_line())
     if (pipeline_success and not _evidence.independent
             and getattr(cfg, "REQUIRE_INDEPENDENT_EVIDENCE", False)):
@@ -900,6 +907,8 @@ def _run_task_impl(
             log.error("Pipeline failed: require_independent_evidence is set "
                       "and nothing outside this run's own output verified it")
             pipeline_success = False
+            from .orchestrator.checklist import only_unverified
+            only_unverified()
 
     return TaskResult(
         success=pipeline_success,

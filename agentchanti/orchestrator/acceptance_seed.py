@@ -1855,7 +1855,12 @@ def seed_acceptance_tests(task: str, root: str, llm_client,
             f"YOUR PREVIOUS REPLY COULD NOT BE USED: {_why[-1]}. Reply with "
             f"one complete Python file containing a TestCase class."
             if _why else ""))
-        if src is not None:
+        # Asked again too. Measured 2027-01-02: one reply imported `mock`, and
+        # a working build ended with nothing independent to verify it.
+        if src is not None and mocking_reason(src):
+            _why.append(f"it uses `{mocking_reason(src)}`, and a test may not "
+                        "replace any part of the program")
+        elif src is not None:
             break
         if _attempt < _REPAIR_ATTEMPTS:
             log.info("[AcceptanceSeed] no usable contract from attempt %d/%d "
@@ -2272,6 +2277,10 @@ _REPAIR_STATE: dict = {}
 # the measured defect was exactly a single variable answering both.
 _JUDGED: set = set()
 
+#: Contracts that hung. Measured 2027-01-02: one did, and was given the full
+#: three minutes five times, most of a 20-minute run.
+_HUNG: set = set()
+
 # The most recent `(ok, output)` this module observed for a contract, so the
 # end-of-run verdict does not pay for a second identical subprocess. Only
 # the FINAL check records here. A per-wave run measures an unfinished tree
@@ -2286,12 +2295,15 @@ def reset_contract_repairs() -> None:
     """Forget repair bookkeeping — for a second run in one process."""
     _REPAIR_STATE.clear()
     _JUDGED.clear()
+    _HUNG.clear()
     _LAST_RUN.clear()
     _SEED_BYTES.clear()
 
 
 # The exact bytes this module last wrote, per path. The header carries a
 # hash, which can say "someone changed this" but cannot put it back.
+# Keyed by absolute path: the checklist installs the contract under "." and
+# the run restores it under the working directory.
 _SEED_BYTES: dict = {}
 
 
@@ -2304,9 +2316,19 @@ def _remember_seed_bytes(path: str) -> None:
     """
     try:
         with open(path, "rb") as fh:
-            _SEED_BYTES[path] = fh.read()
+            _SEED_BYTES[os.path.abspath(path)] = fh.read()
     except OSError:
-        _SEED_BYTES.pop(path, None)
+        _SEED_BYTES.pop(os.path.abspath(path), None)
+
+
+def without_contract(cmd: str, root: str = ".") -> str:
+    """*cmd*, leaving a contract this tool generated out of a whole-folder
+    pytest run. It is judged by the evidence check and may not fail a suite.
+    """
+    if (re.fullmatch(r"python -m pytest(?: -q)?", cmd or "")
+            and seed_state(os.path.join(root, SEED_BASENAME)) is not None):
+        return f"{cmd} --ignore={SEED_BASENAME}"
+    return cmd
 
 
 def restore_seeded_contract(root: str) -> "str | None":
@@ -2337,7 +2359,7 @@ def restore_seeded_contract(root: str) -> "str | None":
     restored = []
     for base in (SEED_BASENAME, SEED_BASENAME_JS):
         path = os.path.join(root, base)
-        wanted = _SEED_BYTES.get(path)
+        wanted = _SEED_BYTES.get(os.path.abspath(path))
         if wanted is None:
             continue                      # not seeded by us this run
         try:
@@ -2388,11 +2410,15 @@ def _errors_reported(output: str) -> int:
 
 def _run_contract(executor, root: str, record: bool = False):
     cmd = "python -m unittest " + SEED_BASENAME
+    path = os.path.join(os.path.abspath(root), SEED_BASENAME)
+    limit = 60 if path in _HUNG else 180
     try:
-        result = executor.run_command(cmd, timeout=180, cwd=root)
+        result = executor.run_command(cmd, timeout=limit, cwd=root)
     except TypeError:
         # Executors that take no cwd — the caller is already rooted there.
-        result = executor.run_command(cmd, timeout=180)
+        result = executor.run_command(cmd, timeout=limit)
+    if str(result[1] or "").startswith("Command timed out"):
+        _HUNG.add(path)
     if record:
         _LAST_RUN[os.path.join(root, SEED_BASENAME)] = result
     return result

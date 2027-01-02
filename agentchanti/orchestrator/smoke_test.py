@@ -56,7 +56,10 @@ def find_python_entrypoint(memory_files: dict[str, str]) -> str | None:
         if not norm.endswith(".py") or norm.startswith("_"):
             continue
         base = norm.rsplit("/", 1)[-1]
-        if base == "conftest.py" or _is_test_file(norm):
+        # A package marker is never the program. Measured 2027-01-02: tests
+        # written into `tests/__init__.py` were launched as the game.
+        if (base in ("conftest.py", "__init__.py") or _is_test_file(norm)
+                or {"tests", "test"} & set(norm.split("/")[:-1])):
             continue
         if not isinstance(content, str) or not _MAIN_GUARD_RE.search(content):
             continue
@@ -156,6 +159,34 @@ def _launch(executor, cmd: str) -> tuple[bool, str]:
     finally:
         executor.stop_background_processes_from(baseline)
     return ok, out or ""
+
+
+_RUNNING = "[Background process started]"     # what the executor answers
+
+
+def launch_problem(executor, root: str, entry: str) -> str:
+    """What goes wrong when the program is started, or "".
+
+    Measured 2027-01-02: a game whose `start()` opened the window and returned
+    closed at once with exit code 0, and was logged as launched.
+    """
+    from .entry_point import opens_a_window, python_files
+    files = python_files(root)
+    cmd = build_run_command(entry)
+    ok, out = _launch(executor, cmd)
+    if ok and _RUNNING not in out and opens_a_window(files):
+        return (f"`{cmd}` opens a window program that closes by itself at once "
+                f"with no error, so a user never sees it. Its main loop is "
+                f"never entered, or ends immediately. If a test needs a method "
+                f"to return at once, put the loop in `{entry}` instead."
+                f"\n{out[-800:]}")
+    if ok and _RUNNING in out:
+        from .play_check import play_problem
+        return play_problem(executor, root, entry, files)
+    if (ok or _is_headless_failure(out)
+            or _is_cli_awaiting_arguments(out, entry, files)):
+        return ""
+    return f"`{cmd}` crashes when it is started:\n{out[-2000:]}"
 
 
 # A launch crash that names a package the project environment lacks is an
@@ -1081,6 +1112,83 @@ def _verify_style_coupling(memory, executor, coder, display, task,
     return True, ""      # advisory outcome — never fails an otherwise green run
 
 
+def _repair_launch(out: str, cmd: str, memory, executor, coder, display,
+                   task: str, language, cfg) -> bool:
+    """One bounded repair with tools. Whether it ran, not whether it worked."""
+    from .agent_loop import (
+        agent_loop_enabled, build_step_tools, run_recovery_loop)
+    llm_client = getattr(coder, "llm_client", None)
+    if not agent_loop_enabled(cfg, llm_client):
+        return False
+    run_recovery_loop(
+        llm_client, build_step_tools(executor, memory, project_root="."),
+        step_text=(f"Make the program start, stay open and never crash when a "
+                   f"user runs `{cmd}`. Keep every feature: do not remove or disable "
+                   "anything to get rid of the error."),
+        task=task, error_info=out[-3000:],
+        display=_status_only(display, "Launch"),
+        step_idx=0, language=language,
+        max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
+        escalation_client=getattr(coder, "escalation_client", None))
+    return True
+
+
+def _make_it_start(memory, executor, coder, display, task: str,
+                   language, cfg) -> tuple[str, str]:
+    """(entry file, "") once the program can be started, (_, why) if not.
+
+    Both are "" when nothing says this project is a program at all, which a
+    library is not.
+    """
+    from .agent_loop import (
+        agent_loop_enabled, build_step_tools, run_recovery_loop)
+    from .checklist import promised_entry
+    from .entry_point import entry_problem, find_started, unfinished_entry
+
+    promised = promised_entry()
+    # Without that list a file the user wrote could be taken for ours.
+    before = getattr(memory, "_files_at_start", None)
+    written = {} if not isinstance(before, (set, frozenset)) else {
+        p: c for p, c in memory.all_files().items()
+        if strip_dot_slash(p.replace("\\", "/")).lower() not in before}
+    entry = promised or unfinished_entry(written)
+    if not entry:
+        return "", ""
+    problem = entry_problem(".", entry)
+    if not problem:
+        return entry, ""
+    _logger.warning("[SmokeTest] %s", problem)
+    llm_client = getattr(coder, "llm_client", None)
+    if agent_loop_enabled(cfg, llm_client):
+        _REPAIRS_APPLIED.add("launch")
+        run_recovery_loop(
+            llm_client, build_step_tools(executor, memory, project_root="."),
+            step_text=(f"Make `{entry}` start the program, so that a user who "
+                       "runs it can do everything the task asks for. Build on "
+                       "the code that is there and write what is missing. If "
+                       "that name cannot be used, use another file with an "
+                       "`if __name__ == \"__main__\":` block."),
+            task=task, error_info=problem,
+            display=_status_only(display, "Entry point"),
+            step_idx=0, language=language,
+            max_turns=getattr(cfg, "AGENT_LOOP_MAX_TURNS", 8),
+            escalation_client=getattr(coder, "escalation_client", None))
+        # Read from disk, not from what the model says it did.
+        problem = entry_problem(".", entry)
+    if problem:
+        other = find_started(".")
+        if other:
+            _logger.warning("[SmokeTest] `%s` does not start the program. "
+                            "Start it with: %s", entry,
+                            build_run_command(other))
+            return other, ""
+    if problem and not promised and "def " in written.get(entry, ""):
+        _logger.warning("[SmokeTest] still not started by anything: %s. "
+                        "Nothing promised that it would be.", entry)
+        return "", ""
+    return entry, problem
+
+
 def run_smoke_verification(
     memory,
     executor,
@@ -1116,7 +1224,18 @@ def run_smoke_verification(
             memory, executor, coder, display, task, language, cfg,
             _django_dir)
 
+    from .checklist import promised_entry
     entry = find_python_entrypoint(memory_files)
+    if promised_entry() and os.path.isfile(promised_entry()):
+        # The file the user was told to run, not another that also starts.
+        from .entry_point import entry_problem
+        entry = ("" if entry_problem(".", promised_entry())
+                 else promised_entry())
+    if not entry:
+        entry, problem = _make_it_start(
+            memory, executor, coder, display, task, language, cfg)
+        if problem:
+            return False, f"[SmokeTest] {problem}"
     if not entry:
         _logger.info("[SmokeTest] No runnable Python entry point — skipping")
         return True, ""
@@ -1128,12 +1247,44 @@ def run_smoke_verification(
     prev_out = ""
     prev_fixed: list[str] = []
     attempt = 0
+    looped = played = False
     env_repairs: list[str] = []
+    from .entry_point import opens_a_window
     while True:
         ok, out = _launch(executor, cmd)
+        if (ok and _RUNNING not in out and promised_entry()
+                and opens_a_window(memory_files)):
+            ok = False
+            out += ("\nThe window program closed by itself at once with exit "
+                    "code 0. Its main loop is never entered, or ends "
+                    "immediately.")
         if ok:
             _logger.info("[SmokeTest] App launched successfully (%s)", entry)
-            return True, ""
+            # New projects only: elsewhere the crash may not be this run's.
+            before = getattr(memory, "_files_at_start", None)
+            new = bool(promised_entry()) or (before is not None and not any(
+                str(p).endswith(".py") for p in before))
+            if not new or _RUNNING not in out:
+                return True, ""
+            from .entry_point import python_files
+            from .play_check import play_problem
+            out = play_problem(executor, ".", entry, python_files("."))
+            if not out:
+                return True, ""
+            _logger.warning("[SmokeTest] %s", out[-1500:])
+            if not played:
+                played = True
+                _REPAIRS_APPLIED.add("launch")
+                if _repair_launch(out, cmd, memory, executor, coder, display,
+                                  task, language, cfg):
+                    memory_files = memory.all_files()
+                    continue
+            # It starts, so it is kept: starting over has produced worse.
+            from .checklist import keep_build
+            keep_build(f"`{cmd}` starts, but " + (
+                "cannot be played" if "cannot be played" in out else
+                "crashes while it is being used"))
+            return False, f"[SmokeTest] {out[:1500]}"
         if _is_headless_failure(out):
             _logger.info(
                 "[SmokeTest] No display available — skipping runtime check")
@@ -1184,8 +1335,20 @@ def run_smoke_verification(
             )
         prev_out = out
         _REPAIRS_APPLIED.add("launch")
-        fixed = _attempt_fix(out, cmd, memory, executor, coder, entry,
-                             stuck_note=stuck_note)
+        # An edit that changed nothing is not asked for again. Measured
+        # 2027-01-02: two of them reworded a comment in `main.py` while the
+        # loop was missing from another file.
+        fixed = [] if stuck_note and not looped else _attempt_fix(
+            out, cmd, memory, executor, coder, entry, stuck_note=stuck_note)
+        if not fixed and not looped:
+            # That fix may only change the files it was shown. Measured
+            # 2027-01-02: `main.py` imported a module nobody wrote, no reply
+            # could be applied, and the whole build was thrown away.
+            looped = True
+            if _repair_launch(out, cmd, memory, executor, coder, display,
+                              task, language, cfg):
+                memory_files = memory.all_files()
+                fixed = [entry]
         if not fixed:
             break
         prev_fixed = fixed
