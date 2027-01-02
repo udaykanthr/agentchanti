@@ -102,6 +102,26 @@ class TestStreamedChat(unittest.TestCase):
         # Burn detection depends on this being recorded.
         self.assertEqual(c._last_completion_tokens, 16384)
 
+    def test_cached_tokens_are_counted_on_every_path(self):
+        """Measured 2027-01-02: Ollama reported 3,840 of 4,289 tokens as
+        cached and nothing read the field, so every run showed none."""
+        done = {"done": True, "done_reason": "stop", "response": "hi",
+                "prompt_eval_count": 4289, "eval_count": 5}
+        calls = {
+            "chat": lambda c: c._chat(MSGS),
+            "stream": lambda c: c._generate_stream("x"),
+        }
+        for name, call in calls.items():
+            for extra, cached in (({"prompt_eval_cached_count": 3840}, 3840),
+                                  ({}, 0)):
+                with self.subTest(name, cached=cached), patch(
+                        "agentchanti.llm.ollama.requests.post",
+                        return_value=_StreamResp([{**done, **extra}])), patch(
+                        "agentchanti.llm.ollama.token_tracker") as tracker:
+                    call(_client())
+                self.assertEqual(
+                    tracker.record.call_args.kwargs["cached_tokens"], cached)
+
     def test_a_malformed_line_does_not_abort_the_stream(self):
         resp = _StreamResp([{"message": {"content": "a"}},
                             {"done": True, "eval_count": 1}])

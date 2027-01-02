@@ -263,6 +263,10 @@ model it moved reasoning out of the hidden channel and into the visible
 reply rather than removing it, and the run-to-run token spread was larger
 than its effect. Unset keeps the model's own default.
 
+Ollama reports cached prompt tokens as `prompt_eval_cached_count`, a subset of
+`prompt_eval_count`. Nothing read it until 2027-01-02, so earlier Ollama runs
+show no cached tokens whatever the server did.
+
 Chat-native entry point: `chat(messages, tools=None) -> ChatResponse` (types in `llm/chat_types.py`: `Message`, `ToolDef`, `ToolCall`, `ChatResponse`). Ollama (`/api/chat`), OpenAI (`/chat/completions`) and Anthropic (Messages API) implement it natively with structured tool calling (`NATIVE_CHAT = True`); other providers fall back to flattening the conversation into a text prompt via `flatten_messages()`. Models that reject tools at runtime raise `ToolsNotSupportedError` and are downgraded to the text path for the session. Check availability with `client.supports_tools()`.
 
 ### An Account That Cannot Pay Is Not A Rate Limit (llm/base.py `OutOfCreditError`)
@@ -1370,6 +1374,27 @@ already use. Anything unparseable, unreadable, or carrying a `TestCase`
 keeps unittest, which needs nothing installed, so only the files unittest
 cannot see move. A missing pytest joins `_INCONCLUSIVE_MARKERS`: an absent
 runner is the instrument being unavailable and must never convict the code.
+
+### A Vitest File Run With node (orchestrator/js_test_command.py)
+
+The section above, one language over. Measured 2027-01-02, a Vite project and
+"implement the default home page": the build passed 17 of 17 tests, then
+`run_pre_existing_tests` ran the user's suite as `node
+tests/taskLogic.test.js`. Vitest refuses to run outside its own command, the
+refusal was read as the suite failing, and the page was set aside and planned
+again. Every JavaScript follow-up request failed this way.
+
+- **The runner is decided per file**: by what it imports, else by the nearest
+  package.json that names one. The shipped contract, `node:test` files and
+  plain scripts stay on `node`. `.jsx`, `.ts` and `.tsx` suites now run too.
+- **`npx --no-install`**, since a check must not install what it judges with.
+- **Nothing able to run it is no verdict**, and so is a runner that broke in
+  its own setup (`runner_broke_reason`).
+- **A helper in a test folder is not a suite** (`holds_js_tests`). The next
+  run counted `tests/setup.js`, a single import, as a test that passed.
+- **A build is kept when only an older test disagrees** (`keep_build` in
+  cli.py). Its checks, the whole suite and the launch had all passed by then.
+  The run still exits 1. A failing shipped contract still starts again.
 
 ### A Stylesheet Nothing Imports (orchestrator/style_coupling.py `reachable_stylesheets`)
 

@@ -251,7 +251,7 @@ def test_both_entry_points_say_so(module):
     from pathlib import Path
     src = (Path(agentchanti.__file__).parent / module).read_text("utf-8")
     after = src.split("nothing outside this run's own output verified it")[-1]
-    assert "only_unverified()" in after[:300]
+    assert "only_unverified()" in after[:400]
 
 
 def test_a_build_without_tests_is_told_to_write_them(project):

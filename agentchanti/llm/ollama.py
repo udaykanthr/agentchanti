@@ -96,8 +96,10 @@ class OllamaClient(LLMClient):
             prompt_tokens if isinstance(prompt_tokens, int) else est_tokens,
             completion_tokens if isinstance(completion_tokens, int) else 0,
             model_name=self.model,
+            cached_tokens=self._cached_tokens(data),
         )
-        log.debug(f"[Ollama] Usage: prompt={prompt_tokens} completion={completion_tokens}")
+        log.debug(f"[Ollama] Usage: prompt={prompt_tokens} "
+                  f"(cached={self._cached_tokens(data)}) completion={completion_tokens}")
         log.debug(f"[Ollama] Response:\n{result}")
         return result
 
@@ -118,6 +120,7 @@ class OllamaClient(LLMClient):
         content_parts: list[str] = []
         tokens_generated = 0
         prompt_tokens = est_tokens
+        cached_tokens = 0
         self._last_stop_reason = ""
 
         response = requests.post(self.base_url, json=payload,
@@ -141,6 +144,7 @@ class OllamaClient(LLMClient):
                     # Final chunk contains token counts + stop reason
                     if chunk.get("done", False):
                         prompt_tokens = chunk.get("prompt_eval_count", est_tokens)
+                        cached_tokens = self._cached_tokens(chunk)
                         eval_count = chunk.get("eval_count", tokens_generated)
                         tokens_generated = eval_count if isinstance(eval_count, int) else tokens_generated
                         self._last_stop_reason = chunk.get("done_reason", "") or ""
@@ -155,6 +159,7 @@ class OllamaClient(LLMClient):
             prompt_tokens if isinstance(prompt_tokens, int) else est_tokens,
             tokens_generated,
             model_name=self.model,
+            cached_tokens=cached_tokens,
         )
         log.debug(f"[Ollama] Streamed {tokens_generated} tokens")
         log.debug(f"[Ollama] Response:\n{result}")
@@ -165,6 +170,15 @@ class OllamaClient(LLMClient):
         return result
 
     # â”€â”€ Native chat (/api/chat) â”€â”€
+
+    @staticmethod
+    def _cached_tokens(data: dict) -> int:
+        """Prompt tokens served from the cache, a subset of the prompt count.
+
+        Servers that do not cache, and older ones, send no such field.
+        """
+        cached = (data or {}).get("prompt_eval_cached_count", 0)
+        return cached if isinstance(cached, int) else 0
 
     @staticmethod
     def _serialize_messages(messages: List[Message]) -> list[dict]:
@@ -275,8 +289,10 @@ class OllamaClient(LLMClient):
             prompt_tokens if isinstance(prompt_tokens, int) else est_tokens,
             completion_tokens if isinstance(completion_tokens, int) else 0,
             model_name=self.model,
+            cached_tokens=self._cached_tokens(data),
         )
         log.debug(f"[Ollama] Chat usage: prompt={prompt_tokens} "
+                  f"(cached={self._cached_tokens(data)}) "
                   f"completion={completion_tokens} tool_calls={len(tool_calls)}")
         return ChatResponse(text=text, tool_calls=tool_calls,
                             stop_reason=data.get("done_reason", "") or "")

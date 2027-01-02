@@ -360,7 +360,11 @@ _DEV_SERVER_RE = re.compile(
     # `npm start` is deliberately absent: a CLI project's start script
     # runs and exits, and refusing it would cost that project a turn.
     r"(?:\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|serve|preview)\b"
-    r"|\bnext\s+(?:dev|start)\b|\bvite(?:\s+(?:dev|preview|serve))?\s*(?:$|&|\|)"
+    r"|\bnext\s+(?:dev|start)\b"
+    # With options too: `npx vite preview --port 4173 --strictPort` was let
+    # through on 2027-01-02 and waited out the whole 120 seconds.
+    r"|(?<!-)\bvite(?:\s+(?:dev|preview|serve)\b"
+    r"|(?:\s+--(?!version|help)\w\S*(?:\s+[\w.]+)?)*\s*(?:$|&|\|))"
     r"|\bnodemon\b|\bmanage\.py\s+runserver\b|\bflask\s+run\b|\buvicorn\b)",
     re.IGNORECASE)
 
