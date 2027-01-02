@@ -15,6 +15,9 @@ from agentchanti.agent_tools import dev_server_reason
     'node -e "fetch(\'http://localhost:3000\')"',
     "npx next dev",
     "npx vite",
+    "npx vite --port 3000",
+    # Measured 2027-01-02: let through, and 120 seconds lost.
+    "npm run build && npx vite preview --port 4173 --strictPort",
     "python manage.py runserver",
 ])
 def test_measured_and_sibling_servers_are_refused(cmd):
@@ -25,6 +28,10 @@ def test_measured_and_sibling_servers_are_refused(cmd):
     "npm --prefix my-app run build",
     "cd my-app && npx next build",
     "npx vite build",
+    "npx vite --version",
+    "npx create-vite --template react",
+    "npm create vite@latest . -- --template react",
+    "npx vitest run",
     "npm test",
     "npm start",                      # a CLI's start script exits
     "node -e \"console.log('npm run dev is refused')\"",

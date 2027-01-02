@@ -54,6 +54,9 @@ import sys
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
+from .js_test_command import (JS_TEST_EXTS, js_test_command,
+                              runner_broke_reason)
+
 log = logging.getLogger("agentchanti")
 
 # Directories that never hold a project's own tests.
@@ -455,19 +458,18 @@ def seeded_contract_was_the_only_witness(root: str,
     return ", ".join(survivors)
 
 
-# Extensions this module knows how to execute. Python has always been
-# here; `.mjs` arrived with the Node contract the seeder writes for a
-# JavaScript or TypeScript project, which is run as a plain script
-# because it is written before the project has chosen a test runner.
-_RUNNABLE_CONTRACT_EXTS = (".py", ".mjs", ".cjs", ".js")
+# Extensions this module knows how to execute. The Node contract the seeder
+# writes is a plain script; a project's own suite needs its runner, which
+# `js_test_command` decides per file.
+_RUNNABLE_CONTRACT_EXTS = (".py",) + JS_TEST_EXTS
 
 
 def _is_runnable_contract(rel: str) -> bool:
     return bool(rel) and rel.endswith(_RUNNABLE_CONTRACT_EXTS)
 
 
-def _runner_command(root: str, rel: str) -> str:
-    """The command that will actually COLLECT this file's tests.
+def _runner_command(root: str, rel: str) -> Optional[str]:
+    """The command that will actually COLLECT this file's tests, or None.
 
     Every survivor used to be run as ``python -m unittest`` whatever wrote
     it, and unittest collects only ``TestCase`` subclasses. So a user's
@@ -492,10 +494,8 @@ def _runner_command(root: str, rel: str) -> str:
     the files unittest cannot see move.
     """
     path = rel.replace("/", os.sep)
-    if path.endswith((".mjs", ".cjs", ".js")):
-        # A Node contract is a script, not a suite: `node file.mjs` is the
-        # whole invocation and its exit status is the whole verdict.
-        return "node " + path
+    if path.endswith(JS_TEST_EXTS):
+        return js_test_command(root, rel)
     try:
         from .ghost import needs_pytest_runner
         with open(os.path.join(root, path), "r",
@@ -581,6 +581,9 @@ def run_pre_existing_tests(executor, root: str,
             ok, out = cached
         else:
             cmd = _runner_command(root, rel)
+            if cmd is None:
+                inconclusive.append(f"{rel}: no test runner here can run it")
+                continue
             try:
                 ok, out = executor.run_command(cmd, timeout=300)
                 if (not ok and "pytest" in cmd
@@ -608,6 +611,8 @@ def run_pre_existing_tests(executor, root: str,
             continue
         tail = " | ".join((out or "").strip().splitlines()[-3:])
         reason = inconclusive_failure_reason(out or "")
+        if not reason and rel.endswith(JS_TEST_EXTS):
+            reason = runner_broke_reason(out or "")
         if reason:
             inconclusive.append(f"{rel}: {reason}")
         elif _is_builtin(root, rel):
@@ -635,7 +640,8 @@ def run_pre_existing_tests(executor, root: str,
         else:
             failures.append(f"{rel}: {tail[:200]}")
     if ran == 0:
-        return None, "no pre-existing test file could be run"
+        return None, ("; ".join(inconclusive[:3])
+                      or "no pre-existing test file could be run")
     if failures:
         return False, "; ".join(failures[:3])
     if passed:

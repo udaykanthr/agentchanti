@@ -8,6 +8,14 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
 
 ### Fixed
 
+- **JavaScript and TypeScript tests are judged with their own runner.** An
+  existing Vitest, Jest or Mocha test was run with plain `node`, which cannot
+  run it, so a finished feature was reported as failed, removed and started
+  again. A test nothing can run is no longer counted as a failure. A build
+  that passed all its own checks is also no longer replaced because an older
+  test fails: it is kept, and the run reports the failure.
+- **`vite preview` and `vite` with options are refused at once**, instead of
+  waiting two minutes for a server that never exits.
 - **A working build is no longer thrown away because its check ran no
   tests.** When a check finds none of the tests that are there, agentchanti
   now uses a command that does find them. If no test ever ran, the build is

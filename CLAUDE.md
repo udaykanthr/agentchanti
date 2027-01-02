@@ -1371,6 +1371,25 @@ keeps unittest, which needs nothing installed, so only the files unittest
 cannot see move. A missing pytest joins `_INCONCLUSIVE_MARKERS`: an absent
 runner is the instrument being unavailable and must never convict the code.
 
+### A Vitest File Run With node (orchestrator/js_test_command.py)
+
+The section above, one language over. Measured 2027-01-02, a Vite project and
+"implement the default home page": the build passed 17 of 17 tests, then
+`run_pre_existing_tests` ran the user's suite as `node
+tests/taskLogic.test.js`. Vitest refuses to run outside its own command, the
+refusal was read as the suite failing, and the page was set aside and planned
+again. Every JavaScript follow-up request failed this way.
+
+- **The runner is decided per file**: by what it imports, else by the nearest
+  package.json that names one. The shipped contract, `node:test` files and
+  plain scripts stay on `node`. `.jsx`, `.ts` and `.tsx` suites now run too.
+- **`npx --no-install`**, since a check must not install what it judges with.
+- **Nothing able to run it is no verdict**, and so is a runner that broke in
+  its own setup (`runner_broke_reason`).
+- **A build is kept when only an older test disagrees** (`keep_build` in
+  cli.py). Its checks, the whole suite and the launch had all passed by then.
+  The run still exits 1. A failing shipped contract still starts again.
+
 ### A Stylesheet Nothing Imports (orchestrator/style_coupling.py `reachable_stylesheets`)
 
 `find_style_drift` asked "is this class defined in some `.css` on disk?". The question that matters is "is it defined in a stylesheet the app actually **loads**?", and the gap between them let the smoke test's own repair loop drive itself green by writing into dead code.

@@ -3394,9 +3394,15 @@ def _main_impl():
             log.error("Pipeline failed: require_independent_evidence is set "
                       "and nothing outside this run's own output verified it")
             pipeline_success = False
+            from .checklist import keep_build, only_unverified
             if _surv_passed is not False:
-                from .checklist import only_unverified
                 only_unverified()
+            else:
+                # Every check, the whole suite and the launch passed before
+                # this. Replacing that build would lose it over one file.
+                keep_build("it passed its own checks, and a test file that "
+                           "was there before the run failed: "
+                           + _surv_detail[:200])
 
     if gate_defect_steps:
         log.warning(
