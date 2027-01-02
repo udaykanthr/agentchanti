@@ -103,6 +103,17 @@ def test_only_a_suite_that_ran_can_fail_the_code(tmp_path, out, verdict):
         Exec(False, out), str(tmp_path), ["a.test.js"])[0] is verdict
 
 
+def test_a_helper_in_the_test_folder_is_not_a_suite(tmp_path):
+    from agentchanti.orchestrator.evidence import snapshot_test_files
+    project(tmp_path, {
+        "tests/setup.js": "import '@testing-library/jest-dom/vitest';\n",
+        "tests/a.test.js": VITEST,
+        "tests/b.test.js": "for (const n of [1]) test(`x ${n}`, () => {})\n",
+        "tests/c.js": "const assert = require('assert')\nassert(1)\n"})
+    assert set(snapshot_test_files(str(tmp_path))) == {
+        "tests/a.test.js", "tests/b.test.js", "tests/c.js"}
+
+
 def test_a_build_an_older_test_disagrees_with_is_kept():
     """The branch sits inside `_main_impl`, so the call is read from source."""
     from pathlib import Path

@@ -21,7 +21,8 @@ _SCRIPT_EXTS = (".js", ".mjs", ".cjs")
 _IMPORT_RE = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"\n]+)['"]""")
 _SUITE_CALL_RE = re.compile(
-    r"^\s*(?:describe|it|test|suite)(?:\.\w+)*\s*\(", re.MULTILINE)
+    r"(?<![.\w])(?<!function )(?:describe|it|test|suite)(?:\.\w+)*\s*\(")
+_ASSERTS_RE = re.compile(r"\bassert\b|\bprocess\.exit")
 _CONFIG_RE = re.compile(r"(?:--config|-c)[ =]([\w./-]+)")
 
 # Needs a browser, or a server this check must not start.
@@ -48,6 +49,7 @@ _RUNNER_BROKE = (
      "its test runner was started without the project's own setup"),
     ("Vitest failed to access its internal state",
      "it was started without its test runner"),
+    ("No test suite found in file", "it holds no tests"),
 )
 
 
@@ -56,6 +58,20 @@ def runner_broke_reason(output: str) -> Optional[str]:
         if marker in (output or ""):
             return reason
     return None
+
+
+def holds_js_tests(path: str) -> bool:
+    """False for a helper that merely sits in a test folder.
+
+    Measured 2027-01-02: `tests/setup.js`, one import, was run as a suite and
+    counted among the tests that passed.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return True
+    return bool(_SUITE_CALL_RE.search(text) or _ASSERTS_RE.search(text))
 
 
 def _package(folder: str) -> dict:

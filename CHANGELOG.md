@@ -14,6 +14,9 @@ changes bump the minor (until 1.0), bugfixes bump the patch.
   again. A test nothing can run is no longer counted as a failure. A build
   that passed all its own checks is also no longer replaced because an older
   test fails: it is kept, and the run reports the failure.
+- **Cached tokens are shown for Ollama.** Ollama reports them, but they were
+  never read, so runs looked as if nothing was cached. Needs an Ollama version
+  that sends the count.
 - **`vite preview` and `vite` with options are refused at once**, instead of
   waiting two minutes for a server that never exits.
 - **A working build is no longer thrown away because its check ran no

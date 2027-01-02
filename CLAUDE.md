@@ -263,6 +263,10 @@ model it moved reasoning out of the hidden channel and into the visible
 reply rather than removing it, and the run-to-run token spread was larger
 than its effect. Unset keeps the model's own default.
 
+Ollama reports cached prompt tokens as `prompt_eval_cached_count`, a subset of
+`prompt_eval_count`. Nothing read it until 2027-01-02, so earlier Ollama runs
+show no cached tokens whatever the server did.
+
 Chat-native entry point: `chat(messages, tools=None) -> ChatResponse` (types in `llm/chat_types.py`: `Message`, `ToolDef`, `ToolCall`, `ChatResponse`). Ollama (`/api/chat`), OpenAI (`/chat/completions`) and Anthropic (Messages API) implement it natively with structured tool calling (`NATIVE_CHAT = True`); other providers fall back to flattening the conversation into a text prompt via `flatten_messages()`. Models that reject tools at runtime raise `ToolsNotSupportedError` and are downgraded to the text path for the session. Check availability with `client.supports_tools()`.
 
 ### An Account That Cannot Pay Is Not A Rate Limit (llm/base.py `OutOfCreditError`)
@@ -1386,6 +1390,8 @@ again. Every JavaScript follow-up request failed this way.
 - **`npx --no-install`**, since a check must not install what it judges with.
 - **Nothing able to run it is no verdict**, and so is a runner that broke in
   its own setup (`runner_broke_reason`).
+- **A helper in a test folder is not a suite** (`holds_js_tests`). The next
+  run counted `tests/setup.js`, a single import, as a test that passed.
 - **A build is kept when only an older test disagrees** (`keep_build` in
   cli.py). Its checks, the whole suite and the launch had all passed by then.
   The run still exits 1. A failing shipped contract still starts again.

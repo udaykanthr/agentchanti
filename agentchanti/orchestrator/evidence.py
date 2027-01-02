@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from typing import Iterable, Optional
 
 from .js_test_command import (JS_TEST_EXTS, js_test_command,
-                              runner_broke_reason)
+                              runner_broke_reason, holds_js_tests)
 
 log = logging.getLogger("agentchanti")
 
@@ -227,6 +227,8 @@ def snapshot_test_files(root: str) -> dict[str, str]:
                 full = os.path.join(dirpath, name)
                 rel = _norm(os.path.relpath(full, root))
                 if not _is_test_file(rel):
+                    continue
+                if rel.endswith(JS_TEST_EXTS) and not holds_js_tests(full):
                     continue
                 digest = _digest(full)
                 if digest:
